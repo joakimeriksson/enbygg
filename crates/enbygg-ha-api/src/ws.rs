@@ -376,11 +376,21 @@ impl Conn {
             | "manifest/list" => result(id, json!([])),
 
             // Frontend data.
-            "frontend/get_themes" => result(
-                id,
-                json!({"themes": {}, "default_theme": "default", "default_dark_theme": null}),
-            ),
+            "frontend/get_themes" => result(id, crate::brand::themes()),
             "frontend/get_translations" => result(id, json!({ "resources": {} })),
+            "frontend/get_icons" => {
+                let components = app.hass.components();
+                let category = str_field("category").unwrap_or_default();
+                let integration = str_field("integration");
+                result(
+                    id,
+                    crate::icons::get_icons(
+                        &category,
+                        integration.as_deref(),
+                        components.iter().map(String::as_str),
+                    ),
+                )
+            }
             "frontend/get_user_data" | "frontend/get_system_data" => {
                 let user = (kind == "frontend/get_user_data").then(|| self.user.id.clone());
                 let value = app.data.get(user.as_deref(), str_field("key").as_deref());

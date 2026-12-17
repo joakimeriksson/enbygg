@@ -2,10 +2,12 @@
 //! frontend and Companion apps work unchanged (docs/design.md §5).
 
 pub mod auth;
+pub mod brand;
 pub mod data;
 pub mod form;
 pub mod frontend;
 pub mod http;
+pub mod icons;
 pub mod storage;
 pub mod template;
 pub mod ws;
@@ -35,6 +37,7 @@ const API_COMPONENTS: &[&str] = &[
     "auth",
     "config",
     "frontend",
+    "system_log",
     "http",
     "lovelace",
     "onboarding",
@@ -51,11 +54,43 @@ pub struct AppState {
     pub config_dir: PathBuf,
 }
 
+/// `system_log.write`: the frontend reports its own errors here. enbygg logs them.
+fn register_system_log(hass: &Hass) {
+    hass.register_service(
+        "system_log",
+        "write",
+        serde_json::json!({"name": "Write", "description": "Write a log entry.", "fields": {}}),
+        enbygg_core::service::SupportsResponse::None,
+        enbygg_core::service::handler(|call| async move {
+            let text = |k: &str| {
+                call.data
+                    .get(k)
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string()
+            };
+            let message = match call.data.get("message") {
+                Some(Value::String(s)) => s.clone(),
+                Some(v) => v.to_string(),
+                None => String::new(),
+            };
+            let logger = text("logger");
+            match text("level").as_str() {
+                "debug" | "info" => tracing::info!(target: "system_log", "{logger}: {message}"),
+                "warning" => tracing::warn!(target: "system_log", "{logger}: {message}"),
+                _ => tracing::error!(target: "system_log", "{logger}: {message}"),
+            }
+            Ok(None)
+        }),
+    );
+}
+
 impl AppState {
     pub fn new(hass: Hass, auth: Arc<Auth>, config_dir: &Path, frontend: Option<Frontend>) -> Self {
         for c in API_COMPONENTS {
             hass.mark_loaded(c);
         }
+        register_system_log(&hass);
         let store = Store::new(config_dir);
         Self {
             hass,

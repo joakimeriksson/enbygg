@@ -14,8 +14,8 @@ use tower_http::services::{ServeDir, ServeFile};
 
 use crate::AppState;
 
-/// HA's default `theme_color`.
-const THEME_COLOR: &str = "#2980b9";
+/// The browser's theme colour: enbygg rust.
+const THEME_COLOR: &str = crate::brand::RUST;
 
 /// First path segments that load the app (`index.html`): the frontend's built-in panels and
 /// the ones enbygg's components register (see [`panels`]).
@@ -35,14 +35,20 @@ const PANEL_PATHS: &[&str] = &[
 pub struct Frontend {
     root: PathBuf,
     index_html: String,
+    authorize_html: String,
+    /// The frontend chunk with enbygg's sidebar title: (file name, contents).
+    sidebar_chunk: Option<(String, String)>,
 }
 
 impl Frontend {
     pub fn load(root: &Path) -> std::io::Result<Self> {
         let template = std::fs::read_to_string(root.join("index.html"))?;
+        let authorize = std::fs::read_to_string(root.join("authorize.html"))?;
         Ok(Self {
             root: root.to_path_buf(),
-            index_html: render_index(&template),
+            index_html: crate::brand::rebrand_html(&render_index(&template), false),
+            authorize_html: crate::brand::rebrand_html(&authorize, true),
+            sidebar_chunk: crate::brand::patch_sidebar(&root.join("frontend_latest")),
         })
     }
 }
@@ -81,8 +87,15 @@ pub fn routes(frontend: Option<Arc<Frontend>>) -> Router<AppState> {
             .precompressed_br()
             .precompressed_gzip()
     };
-    let mut router = Router::new()
-        .route_service("/auth/authorize", file("authorize.html"))
+    let authorize = fe.authorize_html.clone();
+    let mut router = crate::brand::routes()
+        .route(
+            "/auth/authorize",
+            get(move || {
+                let html = authorize.clone();
+                async move { Html(html) }
+            }),
+        )
         .route_service("/onboarding.html", file("onboarding.html"))
         .nest_service("/static", dir("static"))
         .nest_service("/frontend_latest", dir("frontend_latest"))
@@ -97,6 +110,21 @@ pub fn routes(frontend: Option<Arc<Frontend>>) -> Router<AppState> {
             "/.well-known/change-password",
             get(|| async { Redirect::to("/profile") }),
         );
+    if let Some((name, js)) = fe.sidebar_chunk.clone() {
+        let js = axum::body::Bytes::from(js);
+        router = router.route(
+            &format!("/frontend_latest/{name}"),
+            get(move || {
+                let js = js.clone();
+                async move {
+                    (
+                        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                        js,
+                    )
+                }
+            }),
+        );
+    }
     for name in [
         "service_worker.js",
         "sw-modern.js",
@@ -153,14 +181,14 @@ async fn manifest() -> Response {
         .collect();
     let body = json!({
         "background_color": "#FFFFFF",
-        "description": "Home automation platform that puts local control and privacy first.",
+        "description": "enbygg: a small, fast home automation core.",
         "dir": "ltr",
         "display": "standalone",
         "icons": icons,
         "id": "/?homescreen=1",
         "lang": "en-US",
-        "name": "Home Assistant",
-        "short_name": "Home Assistant",
+        "name": "enbygg",
+        "short_name": "enbygg",
         "start_url": "/?homescreen=1",
         "theme_color": THEME_COLOR,
     });
@@ -247,7 +275,7 @@ mod tests {
         );
         assert_eq!(
             render_index(t),
-            r##"<meta name="theme-color" content="#2980b9"><script></script>"##
+            r##"<meta name="theme-color" content="#B7410E"><script></script>"##
         );
     }
 

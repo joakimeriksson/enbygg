@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="enbygg">
+  <rect width="512" height="512" fill="#B7410E"/>
+  <g transform="translate(256 256) scale(0.72) translate(-256 -256)">
+    <path d="M88 252 L256 108 L424 252" fill="none" stroke="#fff" stroke-width="40" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M140 230 V400 H372 V230" fill="none" stroke="#fff" stroke-width="40" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="190" y="314" width="62" height="50" rx="8" fill="#fff"/>
+    <rect x="260" y="314" width="62" height="50" rx="8" fill="#fff"/>
+    <rect x="225" y="256" width="62" height="50" rx="8" fill="#F5B58C"/>
+  </g>
+</svg>
