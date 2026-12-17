@@ -4,9 +4,49 @@ A minimal Home Assistant core in Rust. It speaks Home Assistant's WebSocket and 
 official HA frontend and Companion apps work unchanged, and it is built to run on a Raspberry Pi or
 a small embedded board.
 
-Status: **M0**. The kernel, HA API, auth and a demo integration work: the official HA frontend logs
-in, shows the demo entities and toggles them. 2.7 MB release binary, about 6 MiB of memory. See [docs/design.md](docs/design.md)
+Status: **M0 done, M1 in progress.** The kernel, HA API, auth, a demo integration and the rules
+engine work: the official HA frontend logs in, shows the demo entities and toggles them, and rules
+run as `automation.*` entities. 3.6 MB release binary. See [docs/design.md](docs/design.md)
 for the design, comparison with other projects and the roadmap.
+
+## Rules
+
+Automations live in `config/rules/` and reload a few seconds after you save; there is nothing to
+restart. Two languages, one engine:
+
+**`.rules` files**, written the way you would say it:
+
+```text
+rule "Hallway light at night"
+while motion in hallway and sun is down
+  hallway light on
+  keep 2 min after
+
+when front door opens and nobody home
+  notify phone "Front door opened while nobody is home!"
+
+at 07:00 on weekdays
+  kitchen ceiling on at 40%, warm
+  coffee maker on for 20 min
+```
+
+**`.st` files**: IEC 61131-3 Structured Text, as on a PLC, with variables bound to entities:
+
+```iecst
+PROGRAM LivingRoom
+VAR_INPUT  dark : BOOL; {entity 'sun.sun' is 'below_horizon'} END_VAR
+VAR_OUTPUT lamp : BOOL; {entity 'light.living_room_lamp' brightness_pct := 50} END_VAR
+VAR        hold : TOF; END_VAR
+hold(IN := dark AND NOW_TOD() >= TOD#17:00:00, PT := T#10m);
+lamp := hold.Q;
+END_PROGRAM
+```
+
+Each `.rules` rule is translated to Structured Text, so both follow IEC 61131-3 timing and scan
+semantics ([conformance table](docs/design.md#iec-61131-3-conformance)). Errors name the line and
+suggest fixes; a broken file leaves the previous version running. The first start writes examples
+that use the demo's entities. The `rules.monitor` action returns live values of every rule and the
+Structured Text generated from `.rules` files.
 
 ## Quick start
 
@@ -28,7 +68,9 @@ enbygg [--config DIR] [--frontend DIR] [--port N] [--safe-mode] [--verbose]
 |---|---|
 | `crates/enbygg-core` | Kernel: event bus, state machine, services, entity registry, typed domains |
 | `crates/enbygg-ha-api` | HA WebSocket and REST APIs, auth, frontend serving |
-| `crates/enbygg-demo` | Demo lights, switch and sensors; the reference integration |
+| `crates/enbygg-rules` | Rules engine: Structured Text compiler, bytecode VM, IEC function blocks and tasks, runner |
+| `crates/enbygg-rules-dsl` | The `.rules` language, translated to Structured Text |
+| `crates/enbygg-demo` | Demo lights, switch, sensors, person and `notify.phone`; the reference integration |
 | `crates/enbygg` | The binary |
 
 ## Development
@@ -36,6 +78,7 @@ enbygg [--config DIR] [--frontend DIR] [--port N] [--safe-mode] [--verbose]
 ```sh
 cargo test --workspace
 cargo clippy --workspace --all-targets
+cargo run --release -p enbygg-rules --example bench   # rules engine timing
 ```
 
 End-to-end checks against a running server are in [tests/e2e](tests/e2e).

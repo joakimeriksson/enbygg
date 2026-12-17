@@ -1,0 +1,332 @@
+use enbygg_rules::{
+    Command, Engine, EntityValue, Options, SourceCompiler, WallClock, World, WorldEntity,
+};
+
+use super::*;
+
+const S: i64 = 1_000_000;
+const MIN: i64 = 60 * S;
+const H: i64 = 60 * MIN;
+
+fn world() -> World {
+    let e = |id: &str, name: &str, class: Option<&str>, state: &str| WorldEntity {
+        entity_id: id.into(),
+        name: Some(name.into()),
+        device_class: class.map(str::to_string),
+        state: state.into(),
+    };
+    World {
+        entities: vec![
+            e("light.kitchen_ceiling", "Kitchen Ceiling", None, "off"),
+            e("light.living_room_lamp", "Living Room Lamp", None, "off"),
+            e("light.hallway", "Hallway", None, "off"),
+            e("switch.coffee_maker", "Coffee Maker", None, "off"),
+            e(
+                "sensor.outdoor_temperature",
+                "Outdoor Temperature",
+                Some("temperature"),
+                "4.0",
+            ),
+            e(
+                "sensor.living_room_humidity",
+                "Living Room Humidity",
+                Some("humidity"),
+                "45",
+            ),
+            e(
+                "binary_sensor.front_door",
+                "Front Door",
+                Some("door"),
+                "off",
+            ),
+            e(
+                "binary_sensor.hallway_motion",
+                "Hallway Motion",
+                Some("motion"),
+                "off",
+            ),
+            e("sun.sun", "Sun", None, "below_horizon"),
+            e("person.anna", "Anna", None, "home"),
+        ],
+    }
+}
+
+struct Home {
+    engine: Engine,
+    now: i64,
+    clock: WallClock,
+}
+
+impl Home {
+    fn new(src: &str) -> Self {
+        Self::new_at(
+            src,
+            WallClock {
+                tod: 12 * H,
+                weekday: 3,
+            },
+        )
+    }
+
+    fn new_at(src: &str, clock: WallClock) -> Self {
+        let w = world();
+        let (unit, _st) = DslCompiler
+            .compile(src, &w, &Options::default())
+            .unwrap_or_else(|e| panic!("{e}\n{}", translate(src, &w).unwrap_or_default()));
+        let mut engine = Engine::new();
+        for e in &w.entities {
+            engine.set_entity(
+                &e.entity_id,
+                Some(EntityValue {
+                    state: e.state.clone(),
+                    ..Default::default()
+                }),
+            );
+        }
+        engine.load("test.rules", unit, 0);
+        let mut h = Self {
+            engine,
+            now: 0,
+            clock,
+        };
+        assert!(h.step(0).is_empty(), "nothing happens on start");
+        h
+    }
+
+    fn set(&mut self, id: &str, state: &str) -> Vec<String> {
+        self.engine.set_entity(
+            id,
+            Some(EntityValue {
+                state: state.into(),
+                ..Default::default()
+            }),
+        );
+        self.step(0)
+    }
+
+    /// Advance time by `dt`, running every deadline on the way.
+    fn step(&mut self, dt: i64) -> Vec<String> {
+        let end = self.now + dt;
+        let mut out = Vec::new();
+        loop {
+            let next = self.engine.next_deadline().filter(|d| *d <= end);
+            let t = next.unwrap_or(end).max(self.now);
+            self.clock.tod = (self.clock.tod + (t - self.now)).rem_euclid(24 * H);
+            self.now = t;
+            out.extend(
+                self.engine
+                    .run(self.now, self.clock, 0)
+                    .into_iter()
+                    .map(fmt),
+            );
+            if next.is_none() {
+                return out;
+            }
+        }
+    }
+}
+
+fn fmt(c: Command) -> String {
+    let r = c.request;
+    let mut parts = vec![format!("{}.{}", r.domain, r.service)];
+    parts.extend(r.entity_id);
+    if !r.data.is_empty() {
+        parts.push(serde_json::Value::Object(r.data).to_string());
+    }
+    parts.join(" ")
+}
+
+#[test]
+fn while_rule_with_keep() {
+    let mut h = Home::new(
+        "rule \"Hallway at night\"\n\
+         while motion in hallway and sun is down\n  hallway light on at 60%\n  keep 5 min after\n",
+    );
+    assert_eq!(
+        h.set("binary_sensor.hallway_motion", "on"),
+        ["light.turn_on light.hallway {\"brightness_pct\":60}"]
+    );
+    assert!(h.set("binary_sensor.hallway_motion", "off").is_empty());
+    assert!(h.step(4 * MIN).is_empty());
+    assert_eq!(h.step(MIN), ["light.turn_off light.hallway"]);
+    // In daylight nothing happens.
+    h.set("sun.sun", "above_horizon");
+    assert!(h.set("binary_sensor.hallway_motion", "on").is_empty());
+}
+
+#[test]
+fn when_rule_with_condition_and_notification() {
+    let mut h =
+        Home::new("when front door opens and nobody home\n  notify phone \"Front door opened!\"\n");
+    assert!(
+        h.set("binary_sensor.front_door", "on").is_empty(),
+        "Anna is home"
+    );
+    h.set("binary_sensor.front_door", "off");
+    h.set("person.anna", "not_home");
+    // Leaving with the door open would not count: the trigger is the door opening.
+    assert_eq!(
+        h.set("binary_sensor.front_door", "on"),
+        ["notify.phone {\"message\":\"Front door opened!\"}"]
+    );
+}
+
+#[test]
+fn nothing_fires_on_start_even_if_true() {
+    let src = "when front door opens\n  notify \"open\"\n";
+    let w = world();
+    let (unit, _) = DslCompiler.compile(src, &w, &Options::default()).unwrap();
+    let mut e = Engine::new();
+    e.set_entity(
+        "binary_sensor.front_door",
+        Some(EntityValue {
+            state: "on".into(),
+            ..Default::default()
+        }),
+    );
+    e.load("t", unit, 0);
+    assert!(e.run(0, WallClock::default(), 0).is_empty());
+}
+
+#[test]
+fn morning_schedule_with_timed_switch() {
+    let mut h = Home::new_at(
+        "at 07:00 on weekdays\n  kitchen ceiling on at 30%, warm\n  coffee maker on for 20 min\n",
+        WallClock {
+            tod: 6 * H,
+            weekday: 2,
+        },
+    );
+    let cmds = h.step(H);
+    assert_eq!(
+        cmds,
+        [
+            "switch.turn_on switch.coffee_maker",
+            "light.turn_on light.kitchen_ceiling {\"brightness_pct\":30,\"color_temp_kelvin\":2700}",
+        ]
+    );
+    assert_eq!(h.step(20 * MIN), ["switch.turn_off switch.coffee_maker"]);
+    // Through the night to Saturday 07:00 (the test clock keeps the weekday): nothing on
+    // a weekend.
+    h.clock.weekday = 6;
+    assert!(h.step(24 * H).is_empty());
+}
+
+#[test]
+fn numeric_conditions() {
+    let mut h = Home::new("when outdoor temperature goes below 0\n  notify \"Frost!\"\n");
+    assert!(h.set("sensor.outdoor_temperature", "1.5").is_empty());
+    assert_eq!(
+        h.set("sensor.outdoor_temperature", "-0.5"),
+        ["notify.notify {\"message\":\"Frost!\"}"]
+    );
+    assert!(h.set("sensor.outdoor_temperature", "-2").is_empty());
+    assert!(
+        h.set("sensor.outdoor_temperature", "unavailable")
+            .is_empty()
+    );
+}
+
+#[test]
+fn wait_sequences() {
+    let mut h =
+        Home::new("when front door opens\n  hallway light on\n  wait 2 min\n  hallway light off\n");
+    assert_eq!(
+        h.set("binary_sensor.front_door", "on"),
+        ["light.turn_on light.hallway"]
+    );
+    assert!(h.step(MIN).is_empty());
+    assert_eq!(h.step(MIN), ["light.turn_off light.hallway"]);
+    // It can run again.
+    h.set("binary_sensor.front_door", "off");
+    assert_eq!(
+        h.set("binary_sensor.front_door", "on"),
+        ["light.turn_on light.hallway"]
+    );
+    assert_eq!(h.step(2 * MIN), ["light.turn_off light.hallway"]);
+}
+
+#[test]
+fn every_and_held_states() {
+    let mut h = Home::new("every 10 min\n  notify \"tick\"\n");
+    assert!(h.step(9 * MIN).is_empty());
+    assert_eq!(h.step(MIN).len(), 1);
+    assert_eq!(h.step(10 * MIN).len(), 1);
+
+    let mut h =
+        Home::new("when front door has been open for 10 min\n  notify \"Close the door\"\n");
+    h.set("binary_sensor.front_door", "on");
+    assert!(h.step(9 * MIN).is_empty());
+    assert_eq!(
+        h.step(MIN),
+        ["notify.notify {\"message\":\"Close the door\"}"]
+    );
+}
+
+#[test]
+fn time_windows_and_guards() {
+    let mut h = Home::new(
+        "when front door opens\n  only if between 22:00 and 06:00\n  hallway light on at 20%\n",
+    );
+    assert!(h.set("binary_sensor.front_door", "on").is_empty(), "noon");
+    h.set("binary_sensor.front_door", "off");
+    h.clock.tod = 23 * H;
+    assert_eq!(h.set("binary_sensor.front_door", "on").len(), 1);
+}
+
+#[test]
+fn generated_structured_text_is_readable() {
+    let st = translate(
+        "while motion in hallway and sun is down\n  hallway light on at 60%\n  keep 5 min after\n",
+        &world(),
+    )
+    .unwrap();
+    assert!(
+        st.contains("{entity 'binary_sensor.hallway_motion'}"),
+        "{st}"
+    );
+    assert!(
+        st.contains("{entity 'light.hallway' brightness_pct := 60}"),
+        "{st}"
+    );
+    assert!(st.contains("fire := (in1 AND NOT in2);"), "{st}");
+    assert!(st.contains("keep(IN := fire, PT := T#5m);"), "{st}");
+}
+
+#[test]
+fn helpful_errors() {
+    let w = world();
+    let cases = [
+        (
+            "when hallway lite turns on\n  notify \"x\"\n",
+            "did you mean `hallway light`",
+        ),
+        ("when living room turns on\n  notify \"x\"\n", "could be"),
+        ("while front door opens\n  hallway light on\n", "use `when`"),
+        ("when front door opens\n", "does nothing"),
+        (
+            "when front door opens\n  outdoor temperature on\n",
+            "nothing that can be switched",
+        ),
+        ("  hallway light on\n", "belongs to no rule"),
+        (
+            "when front door opens\n  hallway light on at 150%\n",
+            "0–100%",
+        ),
+        ("hallway light on\n", "starts with `when`"),
+        (
+            "while motion in hallway\n  hallway light on\nwhile front door is open\n  hallway light on\n",
+            "already controlled",
+        ),
+    ];
+    for (src, want) in cases {
+        let e = translate(src, &w).unwrap_err();
+        assert!(e.message.contains(want), "{src:?}\n→ {e}");
+    }
+    let e = translate(
+        "when front door opens\n  hallway light on\n\nwhen garage door opens\n  notify \"x\"\n",
+        &w,
+    )
+    .unwrap_err();
+    assert_eq!(e.line, 4);
+}

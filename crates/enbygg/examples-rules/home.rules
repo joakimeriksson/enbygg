@@ -1,0 +1,28 @@
+# enbygg rules. Edit and save: changes apply within a few seconds, no restart.
+#
+# A rule starts with `when` (something happens), `while` (something is true),
+# `at` (a time) or `every` (an interval). Indented lines say what to do.
+# Name things the way you would say them: "hallway light", "front door".
+# Errors point at the line; the previous version keeps running until it is fixed.
+
+rule "Hallway light at night"
+while motion in hallway and sun is down
+  hallway light on
+  keep 2 min after
+
+rule "Door left open"
+when front door has been open for 5 min
+  notify phone "The front door has been open for 5 minutes"
+
+rule "Door opens while away"
+when front door opens and nobody home
+  notify phone "Front door opened while nobody is home!"
+
+rule "Good morning"
+at 07:00 on weekdays
+  kitchen ceiling on at 40%, warm
+  coffee maker on for 20 min
+
+rule "Frost warning"
+when outdoor temperature goes below 0
+  notify phone "Frost outside: it is below 0 °C"

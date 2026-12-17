@@ -1,0 +1,21 @@
+[package]
+name = "enbygg-rules"
+description = "enbygg rules engine: a PLC-style dataflow IR, IEC 61131-3 function blocks and an event-driven engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+enbygg-core.workspace = true
+jiff.workspace = true
+parking_lot.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt", "macros", "test-util"] }
+
+[lints]
+workspace = true

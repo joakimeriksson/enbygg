@@ -12,12 +12,15 @@ rust-version = "1.85"
 enbygg-core = { path = "crates/enbygg-core" }
 enbygg-ha-api = { path = "crates/enbygg-ha-api" }
 enbygg-demo = { path = "crates/enbygg-demo" }
+enbygg-rules = { path = "crates/enbygg-rules" }
+enbygg-rules-dsl = { path = "crates/enbygg-rules-dsl" }
 
 async-trait = "0.1"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "form", "tokio", "ws"] }
 base64 = "0.22"
 bcrypt = "0.17"
 getrandom = "0.3"
+jiff = "0.2"
 minijinja = { version = "2", features = ["json"] }
 parking_lot = "0.12"
 serde = { version = "1", features = ["derive"] }

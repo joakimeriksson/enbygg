@@ -1,0 +1,601 @@
+//! Runs the engine inside enbygg: feeds it entity states from the event bus, wakes it at its
+//! deadlines, makes the service calls it asks for, loads rule files (and reloads them when
+//! they change), and shows each program instance as an `automation.*` entity.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+
+use enbygg_core::bus::{EVENT_STATE_CHANGED, EventData};
+use enbygg_core::entity::{EntityHandle, EntityInfo};
+use enbygg_core::service::{SupportsResponse, handler, target_entity_ids};
+use enbygg_core::{Context, Hass, ServiceError};
+use parking_lot::Mutex;
+use serde_json::{Map, Value as Json, json};
+use tokio::sync::{mpsc, oneshot};
+use tokio::time::Instant;
+
+use crate::engine::{Command, Engine, EntityValue, InstanceInfo, Status};
+use crate::value::Value;
+use crate::vm::WallClock;
+use crate::world::{SourceCompiler, World, WorldEntity};
+use crate::{Options, SourceError};
+
+/// Where rules come from and how to compile them.
+pub struct RulesConfig {
+    /// Directory with `.st` and `.rules` files.
+    pub dir: PathBuf,
+    /// File for RETAIN variables.
+    pub retain_file: PathBuf,
+    pub compilers: Vec<Arc<dyn SourceCompiler>>,
+    pub options: Options,
+}
+
+enum Msg {
+    Enable(Vec<String>, Option<bool>),
+    Trigger(Vec<String>),
+    Reload,
+    Monitor(oneshot::Sender<Json>),
+}
+
+#[derive(Default)]
+struct FileState {
+    stamp: Option<(SystemTime, u64)>,
+    error: Option<SourceError>,
+    st: Option<String>,
+}
+
+/// Map from `automation.*` entity id to instance key, shared with the service handlers.
+type Keys = Arc<Mutex<HashMap<String, String>>>;
+
+/// Start the rules engine. Call after integrations have registered their entities.
+pub fn start(hass: &Hass, config: RulesConfig) {
+    let (tx, rx) = mpsc::unbounded_channel();
+    let keys: Keys = Arc::default();
+    register_services(hass, &tx, &keys);
+    hass.mark_loaded("automation");
+    hass.mark_loaded("rules");
+    let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+    tokio::spawn(execute(hass.clone(), cmd_rx));
+    let tz = jiff::tz::TimeZone::get(&hass.config().time_zone)
+        .unwrap_or_else(|_| jiff::tz::TimeZone::system());
+    let mut engine = Engine::new();
+    engine.set_retained(load_retained(&config.retain_file));
+    let runner = Runner {
+        hass: hass.clone(),
+        engine,
+        config,
+        files: HashMap::new(),
+        handles: HashMap::new(),
+        published: HashMap::new(),
+        keys,
+        start: Instant::now(),
+        tz,
+        cmd_tx,
+        cause: None,
+        world_changed: false,
+        saved_retain: HashMap::new(),
+    };
+    tokio::spawn(runner.run(rx));
+}
+
+/// Makes the engine's service calls in order, one at a time.
+async fn execute(hass: Hass, mut rx: mpsc::UnboundedReceiver<(Command, Context)>) {
+    while let Some((cmd, ctx)) = rx.recv().await {
+        let r = cmd.request;
+        let mut data = r.data;
+        if let Some(id) = r.entity_id {
+            data.insert("entity_id".into(), json!(id));
+        }
+        if let Err(e) = hass
+            .call_service(&r.domain, &r.service, data, ctx, false)
+            .await
+        {
+            tracing::warn!("{}: {}.{} failed: {e}", cmd.source, r.domain, r.service);
+        }
+    }
+}
+
+fn register_services(hass: &Hass, tx: &mpsc::UnboundedSender<Msg>, keys: &Keys) {
+    let desc = |name: &str| json!({"name": name, "description": "", "fields": {}});
+    let target = |keys: &Keys, data: &enbygg_core::ServiceData| -> Vec<String> {
+        let map = keys.lock();
+        target_entity_ids(data)
+            .iter()
+            .filter_map(|id| map.get(id).cloned())
+            .collect()
+    };
+    for (service, enable) in [
+        ("turn_on", Some(true)),
+        ("turn_off", Some(false)),
+        ("toggle", None),
+    ] {
+        let (tx, keys) = (tx.clone(), keys.clone());
+        hass.register_service(
+            "automation",
+            service,
+            desc(service),
+            SupportsResponse::None,
+            handler(move |call| {
+                let (tx, keys) = (tx.clone(), keys.clone());
+                async move {
+                    let _ = tx.send(Msg::Enable(target(&keys, &call.data), enable));
+                    Ok(None)
+                }
+            }),
+        );
+    }
+    {
+        let (tx, keys) = (tx.clone(), keys.clone());
+        hass.register_service(
+            "automation",
+            "trigger",
+            desc("Trigger"),
+            SupportsResponse::None,
+            handler(move |call| {
+                let (tx, keys) = (tx.clone(), keys.clone());
+                async move {
+                    let _ = tx.send(Msg::Trigger(target(&keys, &call.data)));
+                    Ok(None)
+                }
+            }),
+        );
+    }
+    for domain in ["automation", "rules"] {
+        let tx = tx.clone();
+        hass.register_service(
+            domain,
+            "reload",
+            desc("Reload"),
+            SupportsResponse::None,
+            handler(move |_| {
+                let tx = tx.clone();
+                async move {
+                    let _ = tx.send(Msg::Reload);
+                    Ok(None)
+                }
+            }),
+        );
+    }
+    let tx = tx.clone();
+    hass.register_service(
+        "rules",
+        "monitor",
+        json!({"name": "Monitor", "description": "Live values of every rule and program.", "fields": {}}),
+        SupportsResponse::Only,
+        handler(move |_| {
+            let tx = tx.clone();
+            async move {
+                let (otx, orx) = oneshot::channel();
+                let _ = tx.send(Msg::Monitor(otx));
+                orx.await
+                    .map(Some)
+                    .map_err(|_| ServiceError::Failed("the rules engine is not running".into()))
+            }
+        }),
+    );
+}
+
+struct Runner {
+    hass: Hass,
+    engine: Engine,
+    config: RulesConfig,
+    files: HashMap<String, FileState>,
+    /// Instance key → its `automation.*` entity.
+    handles: HashMap<String, EntityHandle>,
+    /// Instance key → last published (state, attributes).
+    published: HashMap<String, (String, Map<String, Json>)>,
+    keys: Keys,
+    start: Instant,
+    tz: jiff::tz::TimeZone,
+    cmd_tx: mpsc::UnboundedSender<(Command, Context)>,
+    /// The context of the event that caused the current run.
+    cause: Option<Context>,
+    world_changed: bool,
+    saved_retain: HashMap<String, Value>,
+}
+
+impl Runner {
+    async fn run(mut self, mut rx: mpsc::UnboundedReceiver<Msg>) {
+        let mut bus = self.hass.bus().subscribe_lossless();
+        for s in self.hass.states().all() {
+            self.engine
+                .set_entity(s.entity_id.as_str(), Some(entity_value(&s)));
+        }
+        if let Err(e) = std::fs::create_dir_all(&self.config.dir) {
+            tracing::error!("rules: cannot create {}: {e}", self.config.dir.display());
+        }
+        self.scan_files(true);
+        self.tick();
+        let mut poll = tokio::time::interval(Duration::from_secs(2));
+        poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            let sleep = match self.engine.next_deadline() {
+                Some(us) => self.start + Duration::from_micros(us.max(0) as u64),
+                None => Instant::now() + Duration::from_secs(3600),
+            };
+            let mut run = false;
+            tokio::select! {
+                ev = bus.recv() => {
+                    let Some(ev) = ev else { return };
+                    run |= self.on_event(&ev);
+                    // Take everything that is already queued: one run sees the whole batch.
+                    while let Ok(ev) = bus.try_recv() {
+                        run |= self.on_event(&ev);
+                    }
+                }
+                _ = tokio::time::sleep_until(sleep) => run = true,
+                msg = rx.recv() => {
+                    let Some(msg) = msg else { return };
+                    run |= self.on_msg(msg);
+                }
+                _ = poll.tick() => {
+                    run |= self.scan_files(false);
+                    self.save_retained();
+                }
+            }
+            if run || self.engine.has_pending() {
+                self.tick();
+            }
+        }
+    }
+
+    fn on_event(&mut self, ev: &enbygg_core::Event) -> bool {
+        if &*ev.event_type != EVENT_STATE_CHANGED {
+            return false;
+        }
+        let EventData::StateChanged {
+            entity_id,
+            old_state,
+            new_state,
+        } = &ev.data
+        else {
+            return false;
+        };
+        if old_state.is_none() || new_state.is_none() {
+            self.world_changed = true;
+        }
+        let used = self
+            .engine
+            .set_entity(entity_id.as_str(), new_state.as_deref().map(entity_value));
+        if used {
+            self.cause = Some(ev.context.clone());
+        }
+        used
+    }
+
+    fn on_msg(&mut self, msg: Msg) -> bool {
+        let now = self.now();
+        match msg {
+            Msg::Enable(keys, enable) => {
+                for k in keys {
+                    let running = self.engine.status(&k) == Some(Status::Running);
+                    self.engine.set_enabled(&k, enable.unwrap_or(!running), now);
+                }
+                self.publish();
+                true
+            }
+            Msg::Trigger(keys) => {
+                for k in keys {
+                    self.engine.trigger(&k);
+                }
+                true
+            }
+            Msg::Reload => {
+                for f in self.files.values_mut() {
+                    f.stamp = None;
+                }
+                self.scan_files(false)
+            }
+            Msg::Monitor(reply) => {
+                let files: Vec<Json> = {
+                    let mut names: Vec<&String> = self.files.keys().collect();
+                    names.sort();
+                    names
+                        .into_iter()
+                        .map(|n| {
+                            let f = &self.files[n];
+                            json!({
+                                "file": n,
+                                "error": f.error.as_ref().map(ToString::to_string),
+                                "structured_text": f.st,
+                            })
+                        })
+                        .collect()
+                };
+                let _ = reply.send(json!({"files": files, "units": self.engine.monitor()}));
+                false
+            }
+        }
+    }
+
+    fn now(&self) -> i64 {
+        self.start.elapsed().as_micros() as i64
+    }
+
+    fn wall(&self) -> (WallClock, i64) {
+        let ts = jiff::Timestamp::now();
+        let z = ts.to_zoned(self.tz.clone());
+        let t = z.time();
+        let tod = (i64::from(t.hour()) * 3600 + i64::from(t.minute()) * 60 + i64::from(t.second()))
+            * 1_000_000
+            + i64::from(t.subsec_nanosecond()) / 1000;
+        let weekday = z.weekday().to_monday_one_offset() as u8;
+        (WallClock { tod, weekday }, ts.as_microsecond())
+    }
+
+    /// Run what is due and hand the resulting service calls to the executor.
+    fn tick(&mut self) {
+        let (clock, wall) = self.wall();
+        let commands = self.engine.run(self.now(), clock, wall);
+        let parent = self.cause.take().unwrap_or_else(|| Context::new(None));
+        for c in commands {
+            tracing::debug!(
+                "{}: {}.{} {:?}",
+                c.source,
+                c.request.domain,
+                c.request.service,
+                c.request.entity_id
+            );
+            let _ = self.cmd_tx.send((c, parent.child()));
+        }
+        self.publish();
+    }
+
+    /// Load new and changed files, unload deleted ones. Returns whether anything changed.
+    fn scan_files(&mut self, first: bool) -> bool {
+        let entries = match std::fs::read_dir(&self.config.dir) {
+            Ok(e) => e,
+            Err(_) => return false,
+        };
+        let mut seen = Vec::new();
+        let mut changed = false;
+        let retry = std::mem::take(&mut self.world_changed);
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Some(compiler) = self.compiler_for(&path) else {
+                continue;
+            };
+            seen.push(name.clone());
+            let stamp = entry
+                .metadata()
+                .ok()
+                .map(|m| (m.modified().unwrap_or(SystemTime::UNIX_EPOCH), m.len()));
+            let state = self.files.entry(name.clone()).or_default();
+            let failed = state.error.is_some();
+            if state.stamp == stamp && !(retry && failed) {
+                continue;
+            }
+            state.stamp = stamp;
+            changed |= self.load_file(&name, &path, compiler.as_ref(), first);
+        }
+        let gone: Vec<String> = self
+            .files
+            .keys()
+            .filter(|k| !seen.contains(k))
+            .cloned()
+            .collect();
+        for name in gone {
+            self.files.remove(&name);
+            if self.engine.remove(&name) {
+                tracing::info!("rules: unloaded {name}");
+                changed = true;
+            }
+        }
+        if changed {
+            self.publish();
+        }
+        changed
+    }
+
+    fn compiler_for(&self, path: &Path) -> Option<Arc<dyn SourceCompiler>> {
+        let ext = path.extension()?.to_str()?;
+        self.config
+            .compilers
+            .iter()
+            .find(|c| c.extensions().contains(&ext))
+            .cloned()
+    }
+
+    fn load_file(
+        &mut self,
+        name: &str,
+        path: &Path,
+        compiler: &dyn SourceCompiler,
+        first: bool,
+    ) -> bool {
+        let src = match std::fs::read_to_string(path) {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::warn!("rules: cannot read {name}: {e}");
+                return false;
+            }
+        };
+        let world = self.world();
+        let result = compiler.compile(&src, &world, &self.config.options);
+        let now = self.now();
+        let state = self.files.entry(name.to_string()).or_default();
+        match result {
+            Ok((unit, st)) => {
+                let n = unit.instances.len();
+                self.engine.load(name, unit, now);
+                state.error = None;
+                state.st = st;
+                tracing::info!(
+                    "rules: {} {name} ({n} program{})",
+                    if first { "loaded" } else { "reloaded" },
+                    if n == 1 { "" } else { "s" }
+                );
+                true
+            }
+            Err(e) => {
+                let kept = if self.engine.unit_names().iter().any(|u| u == name) {
+                    "; the previous version keeps running"
+                } else {
+                    ""
+                };
+                tracing::error!("rules: {name}, {e}{kept}");
+                state.error = Some(e);
+                false
+            }
+        }
+    }
+
+    fn world(&self) -> World {
+        World {
+            entities: self
+                .hass
+                .states()
+                .all()
+                .iter()
+                .map(|s| WorldEntity {
+                    entity_id: s.entity_id.as_str().to_string(),
+                    name: s
+                        .attributes
+                        .get("friendly_name")
+                        .and_then(Json::as_str)
+                        .map(str::to_string),
+                    device_class: s
+                        .attributes
+                        .get("device_class")
+                        .and_then(Json::as_str)
+                        .map(str::to_string),
+                    state: s.state.clone(),
+                })
+                .collect(),
+        }
+    }
+
+    /// Bring the `automation.*` entities in line with the engine's instances.
+    fn publish(&mut self) {
+        let infos = self.engine.instances();
+        let live: Vec<String> = infos.iter().map(|i| i.key.clone()).collect();
+        let stale: Vec<String> = self
+            .handles
+            .keys()
+            .filter(|k| !live.contains(k))
+            .cloned()
+            .collect();
+        for k in stale {
+            if let Some(h) = self.handles.remove(&k) {
+                self.hass
+                    .states()
+                    .remove(h.entity_id().as_str(), Context::default());
+                self.keys.lock().remove(h.entity_id().as_str());
+            }
+            self.published.remove(&k);
+        }
+        for info in infos {
+            let (state, attrs) = automation_state(&info, self.files.get(&info.unit));
+            if self.published.get(&info.key) == Some(&(state.clone(), attrs.clone())) {
+                continue;
+            }
+            let handle = match self.handles.get(&info.key) {
+                Some(h) => h.clone(),
+                None => {
+                    let name = info.title.clone().unwrap_or_else(|| info.name.clone());
+                    let entity = EntityInfo::new("rules", &info.key).name(&name);
+                    match EntityHandle::register(&self.hass, "automation", entity) {
+                        Ok(h) => {
+                            self.keys
+                                .lock()
+                                .insert(h.entity_id().as_str().to_string(), info.key.clone());
+                            self.handles.insert(info.key.clone(), h.clone());
+                            h
+                        }
+                        Err(e) => {
+                            tracing::warn!("rules: no entity for {}: {e}", info.key);
+                            continue;
+                        }
+                    }
+                }
+            };
+            handle.write(&state, attrs.clone());
+            self.published.insert(info.key.clone(), (state, attrs));
+        }
+    }
+
+    fn save_retained(&mut self) {
+        let now = self.engine.retained();
+        if now == self.saved_retain {
+            return;
+        }
+        let data: Map<String, Json> = now.iter().map(|(k, v)| (k.clone(), v.to_json())).collect();
+        let body = json!({"version": 1, "data": data}).to_string();
+        let tmp = self.config.retain_file.with_extension("tmp");
+        let ok =
+            std::fs::create_dir_all(self.config.retain_file.parent().unwrap_or(Path::new(".")))
+                .and_then(|()| std::fs::write(&tmp, body))
+                .and_then(|()| std::fs::rename(&tmp, &self.config.retain_file));
+        match ok {
+            Ok(()) => self.saved_retain = now,
+            Err(e) => tracing::warn!("rules: cannot save RETAIN variables: {e}"),
+        }
+    }
+}
+
+fn entity_value(s: &enbygg_core::State) -> EntityValue {
+    EntityValue {
+        state: s.state.clone(),
+        attributes: (*s.attributes).clone(),
+    }
+}
+
+fn automation_state(info: &InstanceInfo, file: Option<&FileState>) -> (String, Map<String, Json>) {
+    let mut a = Map::new();
+    a.insert("id".into(), json!(info.key));
+    a.insert("mode".into(), json!("single"));
+    a.insert("current".into(), json!(0));
+    a.insert(
+        "last_triggered".into(),
+        match info.last_action {
+            Some(us) => json!(enbygg_core::Timestamp::from_micros(us).to_iso()),
+            None => Json::Null,
+        },
+    );
+    a.insert("source".into(), json!(info.unit));
+    a.insert("program".into(), json!(info.name));
+    a.insert("task".into(), json!(info.task.name));
+    if let Some(e) = file.and_then(|f| f.error.as_ref()) {
+        a.insert("file_error".into(), json!(e.to_string()));
+    }
+    let state = match &info.status {
+        Status::Running => "on",
+        Status::Stopped => "off",
+        Status::Faulted(f) => {
+            a.insert("error".into(), json!(f.to_string()));
+            "unavailable"
+        }
+    };
+    (state.to_string(), a)
+}
+
+fn load_retained(path: &Path) -> HashMap<String, Value> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return HashMap::new();
+    };
+    let Ok(Json::Object(root)) = serde_json::from_str::<Json>(&text) else {
+        tracing::warn!(
+            "rules: {} is not valid; RETAIN values start fresh",
+            path.display()
+        );
+        return HashMap::new();
+    };
+    let Some(Json::Object(data)) = root.get("data") else {
+        return HashMap::new();
+    };
+    data.iter()
+        .filter_map(|(k, v)| {
+            let value = match v {
+                Json::Bool(b) => Value::Bool(*b),
+                Json::Number(n) if n.is_i64() => Value::Int(n.as_i64()?),
+                Json::Number(n) => Value::Real(n.as_f64()?),
+                Json::String(s) => Value::Str(Arc::from(s.as_str())),
+                _ => return None,
+            };
+            Some((k.clone(), value))
+        })
+        .collect()
+}

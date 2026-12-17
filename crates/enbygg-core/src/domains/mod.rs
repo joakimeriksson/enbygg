@@ -3,6 +3,7 @@
 pub mod homeassistant;
 pub mod light;
 pub mod sensor;
+pub mod sun;
 pub mod switch;
 
 use crate::hass::Hass;

@@ -23,7 +23,76 @@ const DEFAULT_FRONTEND: &str = ".cache/frontend/hass_frontend";
 struct Config {
     core: CoreConfig,
     http: HttpConfig,
+    rules: RulesSection,
     demo: DemoConfig,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(default)]
+struct RulesSection {
+    enabled: bool,
+    /// Directory with `.rules` and `.st` files, relative to the config directory.
+    dir: PathBuf,
+}
+
+impl Default for RulesSection {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            dir: PathBuf::from("rules"),
+        }
+    }
+}
+
+/// Example rule files, written when the rules directory is first created.
+const EXAMPLES: &[(&str, &str)] = &[
+    ("home.rules", include_str!("../examples-rules/home.rules")),
+    (
+        "living_room.st",
+        include_str!("../examples-rules/living_room.st"),
+    ),
+];
+
+fn start_rules(hass: &Hass, config_dir: &Path, section: &RulesSection, demo: bool) {
+    let dir = config_dir.join(&section.dir);
+    if !dir.exists() {
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            tracing::error!("rules: cannot create {}: {e}", dir.display());
+            return;
+        }
+        for (name, text) in EXAMPLES {
+            // The examples use the demo's entities; without the demo they start commented out.
+            let text = if demo {
+                (*text).to_string()
+            } else {
+                let mut out =
+                    String::from("# Example (commented out: it uses the demo's entities).\n");
+                for line in text.lines() {
+                    let prefix = if name.ends_with(".st") { "// " } else { "# " };
+                    out.push_str(prefix);
+                    out.push_str(line);
+                    out.push('\n');
+                }
+                out
+            };
+            if let Err(e) = std::fs::write(dir.join(name), text) {
+                tracing::warn!("rules: cannot write example {name}: {e}");
+            }
+        }
+        tracing::info!("rules: wrote example rules to {}", dir.display());
+    }
+    enbygg_rules::runner::start(
+        hass,
+        enbygg_rules::RulesConfig {
+            dir,
+            retain_file: config_dir.join(".storage").join("enbygg.rules.retain"),
+            compilers: vec![
+                Arc::new(enbygg_rules_dsl::DslCompiler),
+                Arc::new(enbygg_rules::StCompiler),
+            ],
+            options: enbygg_rules::Options::default(),
+        },
+    );
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -150,6 +219,16 @@ async fn run(args: Args) -> Result<(), String> {
     } else if config.demo.enabled {
         #[cfg(feature = "demo")]
         enbygg_demo::setup(&hass).map_err(|e| format!("demo: {e}"))?;
+    }
+
+    if config.core.latitude == 0.0 && config.core.longitude == 0.0 {
+        tracing::warn!("set latitude and longitude in enbygg.toml: sunrise and sunset use them");
+    }
+    enbygg_core::domains::sun::setup(&hass);
+
+    if config.rules.enabled && !args.safe_mode {
+        let demo = config.demo.enabled && cfg!(feature = "demo");
+        start_rules(&hass, &config_dir, &config.rules, demo);
     }
 
     let auth = Arc::new(Auth::load(&config_dir));

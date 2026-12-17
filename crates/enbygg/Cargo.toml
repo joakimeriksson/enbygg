@@ -13,6 +13,8 @@ demo = ["dep:enbygg-demo"]
 [dependencies]
 enbygg-core.workspace = true
 enbygg-ha-api.workspace = true
+enbygg-rules.workspace = true
+enbygg-rules-dsl.workspace = true
 enbygg-demo = { workspace = true, optional = true }
 serde.workspace = true
 tokio.workspace = true

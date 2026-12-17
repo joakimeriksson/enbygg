@@ -86,8 +86,8 @@ Python integrations in-process.
 | `enbygg-ha-api` | HA WebSocket and REST APIs, auth, frontend serving | M0 |
 | `enbygg-demo` | Demo entities (lights, switch, sensors) | M0 |
 | `enbygg` | The binary: config, CLI, wiring | M0 |
-| `enbygg-rules`, `enbygg-rules-dsl` | Rules engine (IR + VM) and the rules DSL (§7) | M1 |
-| `enbygg-rules-st`, `enbygg-rules-ha` | IEC 61131-3 Structured Text and HA YAML front ends (§7) | M2 |
+| `enbygg-rules`, `enbygg-rules-dsl` | Rules engine with IEC 61131-3 Structured Text, and the rules DSL (§7) | M1 (done) |
+| `enbygg-rules-ha` | HA `automations.yaml` import (§7) | M2 |
 | `enbygg-mqtt` | MQTT discovery, Zigbee2MQTT | M1 |
 | `enbygg-wasm` | WASM plugin host | M2 |
 | `enbygg-plugin-proc` | Process plugins, hars plugin protocol | M2 |
@@ -192,76 +192,114 @@ opaque device ids, needs pairs of automations plus timer helpers for everyday ca
 idea across automations, scripts, scenes, helpers and blueprints, and makes "why didn't it fire?"
 hard to answer.
 
-enbygg separates **how a rule is written** from **how it runs**. Every way of writing rules compiles
-to one intermediate representation (IR), and one engine runs it.
+enbygg separates **how a rule is written** from **how it runs**. The engine runs IEC 61131-3
+programs; every other way of writing rules is translated to Structured Text first and compiled by
+the same compiler. So a DSL rule has exactly a PLC's timer and edge semantics, and any rule can
+be shown as the ST program it runs.
 
 ```
- rules DSL ─┐
- IEC 61131-3 ST ─┤
- UI rule builder ─┼──► compiler ──► Rule IR ──► engine (in enbygg-core's event loop)
- plain English (LLM) ─┤          (typed,                 │
- HA automations.yaml ─┘           checked)               └─► service calls, desired states
+ rules DSL (.rules) ──► translated to ST ─┐
+ IEC 61131-3 ST (.st) ────────────────────┼──► ST compiler ──► bytecode ──► engine
+ UI builder / plain English / HA YAML ────┘   (typed,          (per program   (event-driven,
+   (later: all emit ST or DSL)                 checked)         instance)      IEC tasks)
 ```
 
-### The IR is a PLC-style dataflow program
+### The program model is IEC 61131-3
 
 Home automation logic is mostly what PLCs do well. "On while motion, off 5 min after" is an
 off-delay timer (TOF). "Once per press" is a rising-edge detector (R_TRIG). "Alarm until reset" is
-a set/reset latch (SR). So the IR is a small typed dataflow language:
+a set/reset latch (SR). So rather than invent an IR, enbygg uses the standard's model:
 
-- **Signals:** typed slots (`BOOL`, `NUM`, `TEXT`, `TIME`, `DURATION`) in a flat array per program.
-  *Input* signals are bound to entity states or attributes (`binary_sensor.hallway_motion` → `BOOL`,
-  `sensor.outdoor_temperature` → `NUM`), to time (`sun is down`, `07:00..22:00`, weekday) or to events.
-- **Expressions** are compiled to straight-line bytecode over slots: no allocation, no parsing at
-  run time, no Jinja.
-- **Function blocks with state:** IEC 61131-3's standard set (TON, TOF, TP, R_TRIG, F_TRIG, SR, RS,
-  CTU, CTD) plus home ones: `debounce`, `hysteresis`, `schedule`, `presence`.
-- **Outputs:**
-  - *level* outputs: "this light should be on at 60%". The engine writes a level output only when it
-    changes, and owns that light while the condition holds.
-  - *edge* actions: "on rising edge, notify phone".
+- **Variables** are typed slots in a flat array per program instance. Variables bound to entities
+  with pragmas (`{entity 'light.hallway'}`, `{entity 'sun.sun' is 'above_horizon'}`,
+  `{entity 'sensor.x' attribute 'battery'}`) form the process image.
+- **Code** is compiled to stack bytecode once, when the file is loaded: no parsing or allocation
+  of strings at run time, and no Jinja.
+- **Function blocks with state:** the standard set (TON, TOF, TP, R_TRIG, F_TRIG, SR, RS, CTU, CTD,
+  CTUD) plus user-written FUNCTION_BLOCKs and FUNCTIONs. Home-specific blocks (`debounce`,
+  `hysteresis`, `presence`) are planned as ordinary function blocks.
+- **Outputs:** a BOOL bound to an entity is a *level* output: it is written as `turn_on`/`turn_off`
+  (or `open_cover`, `lock`, …) only when its value changes. Numbers go to `brightness_pct`,
+  `set_value` or `set_temperature` by domain. *Edge* actions are explicit calls:
+  `CALL_SERVICE('notify.phone', '', '{"message": "..."}')` and `NOTIFY('phone', 'text')`.
 
-### Execution: event-driven, PLC-equivalent
+### Execution: IEC tasks, event-driven when possible
 
-A PLC scans its whole program every few milliseconds. That wastes CPU in a home, where nothing
-happens most of the time. The enbygg engine:
+Each program instance runs under a task, as in IEC 61131-3:
 
-- keeps an index from each entity to the programs that read it. A state change marks only those
-  programs dirty;
-- re-runs a dirty program's compiled code until its outputs are stable (a fixpoint). For programs
-  without side effects inside a scan, that gives the same results as a cyclic scan;
-- keeps timers in one min-heap. The engine sleeps until the next deadline, so idle CPU is zero;
-- offers optional cyclic tasks (`TASK fast (INTERVAL := T#100ms)`) for imported PLC code that
-  expects them;
-- runs in one task on the kernel's *lossless* bus feed, so no change is ever skipped. Changes that
-  arrive together are evaluated as one batch.
+- `CYCLIC` tasks (`TASK fast (INTERVAL := T#100ms, PRIORITY := 1)`) scan at their interval, as
+  on a PLC;
+- `SINGLE` event tasks scan once on each rising edge of a BOOL global;
+- enbygg adds an **on-change** task (`{task 'on_change'}`, the default for DSL rules): the program
+  scans when an entity it reads changes, when one of its own timers expires, or at a time of day it
+  compares `NOW_TOD()` with. Otherwise it costs nothing.
 
-Targets: under 2 µs to evaluate a typical rule after a state change on a Pi 4; 10,000 rules within
-the Pi budget; zero allocations on the evaluation path.
+The engine indexes which programs read each entity, keeps every pending deadline (cyclic tasks,
+timers, times of day) in one ordered set, and sleeps until the earliest. Idle CPU is zero and the
+cost of a state change does not grow with the number of rules: measured at 2.5–2.8 µs from state
+change to output command with 1, 100 or 10,000 rules loaded (Apple M-series, release build;
+`cargo run --release -p enbygg-rules --example bench`). The Pi 4 target is under 2 µs; that needs
+measuring on a Pi and removing the remaining allocations on this path.
+
+The engine runs in one task on the kernel's *lossless* bus feed, so no change is skipped; changes
+that arrive together are handled as one batch. Service calls go to one executor in order, each
+with a context whose parent is the triggering change.
+
+### IEC 61131-3 conformance
+
+The engine follows IEC 61131-3 (3rd edition) wherever the standard defines behaviour. Where it
+leaves a choice to the implementation, enbygg's choice is listed here.
+
+| Area | What enbygg does |
+|---|---|
+| Scan cycle | Each scan of an instance: read the input image (all bound inputs, at once) → execute → write the output image. Values cannot change during a scan. |
+| Timers (TON, TOF, TP) | Standard timing. All timers in one scan see the same time: the start of that scan. ET stops at PT. PT changed while running applies to the running timing. A timer only advances when its instance is called, as the standard requires. |
+| Edges (R_TRIG, F_TRIG) | Standard: R_TRIG's memory starts FALSE, so an input that is TRUE at start fires once; F_TRIG fires on its first call when CLK is FALSE. enbygg adds `RISING`/`FALLING`, which never fire on the first execution: the DSL uses them so a restart does not re-run "when door opens". |
+| Bistables, counters | SR (set dominant), RS (reset dominant); CTU, CTD, CTUD with PV and CV as INT. |
+| Task scheduling | Lower PRIORITY number runs first; equal priorities run in declaration order. Event tasks fire on the trigger's rising edge. A cyclic task that misses cycles skips them (counted as overruns) instead of running them back to back. Scans are not preempted. |
+| Programs without a task | Run cyclically every 100 ms at the lowest priority (the standard leaves this to the implementation). |
+| TIME | Resolution 1 µs, range ±292,000 years. Conversions between TIME and integers use milliseconds. TOD is µs since midnight in the configured time zone. |
+| Integers | Computed in 64 bits, wrapped to the variable's width (SINT…LINT, USINT…ULINT, BYTE…LWORD) on assignment. REAL is stored rounded to 32-bit float precision. |
+| Errors | Division by zero, array index out of range, or an endless loop (a budget of 5,000,000 instructions per scan, as a watchdog) stop that instance only, with the source line; the others keep running. Integer `MOD 0` is 0. |
+| Variable classes | VAR, VAR_INPUT, VAR_OUTPUT, VAR_IN_OUT (copy in, copy out), VAR_TEMP (treated as VAR), VAR_GLOBAL, CONSTANT, RETAIN. RETAIN values survive restarts (saved to `.storage/enbygg.rules.retain`). |
+| Warm start and online change | Loading a changed file keeps the values of variables with the same path and type, including timer and edge state, as a PLC's online change. Other variables take their initial values. |
+| Outputs at start | After a start or reload, only outputs that are TRUE (or non-zero) and differ from the entity's state are written: a restart never switches things off. |
+| Entity values | A BOOL input is TRUE for `on`, `open`, `home`, `above_horizon`, `detected` and similar states. `unavailable` or `unknown` keep the previous value. |
+| Pragmas | `{entity ...}`, `{task ...}` and `{title ...}` are interpreted; other pragmas are ignored, as the standard requires. |
+| Not yet supported | STRUCT and enumerated types, multi-dimensional arrays, pointers and references, SFC, IL, LD and FBD (planned through PLCopen XML), OOP extensions (methods, interfaces). |
 
 ### Actuator ownership and manual override
 
 HA gives no help when two automations fight over one light, or when a person switches off a light
 an automation turned on. enbygg handles both:
 
-- **Owner:** each level output has one owner (a rule). A second rule driving the same output is a
-  compile-time error unless priorities are declared.
-- **Override:** a manual change (one whose context did not come from the engine) suspends the
-  owning rule for that output until the rule's condition next turns false and then true again.
-  This is configurable per rule (`override: until next trigger | for 30 min | never`).
+- **Owner (done within a file):** each level output has one owner. In the DSL, a second `while` rule
+  driving the same light is an error when the file is saved. Across files this is still to do.
+- **Override (to do):** a manual change (one whose context did not come from the engine) suspends
+  the owning rule for that output until the rule's condition next turns false and then true again.
+  Configurable per rule (`override: until next trigger | for 30 min | never`).
 
 ### Explainability, like PLC online monitoring
 
-The IR is a dataflow graph, so every node has a current value. The rule view shows the program
-with live values: green for true and red for false, each timer's remaining time, and the last
-evaluation of each condition. "Why didn't it fire?" is answered by reading the screen. Every
-service call carries a context whose parent is the triggering change, so the logbook can say
-*"Hallway light on: rule hallway-motion, because Hallway motion detected at 21:03"*.
+Every variable has a current value. The `rules.monitor` service returns, for every file, its
+compile error if any and the generated Structured Text, and for every instance its variables with
+live values, timer elapsed times, scan count, overruns and status. The planned rule view in the
+frontend shows the same as a PLC IDE's online view: the program with true/false and remaining times
+inline, so "why didn't it fire?" is answered by reading the screen. Each rule is an `automation.*`
+entity (state `on`, `off`, or `unavailable` with the error), so the HA frontend can switch rules on
+and off and trigger them.
 
 ### Ways to write rules
 
-1. **The rules DSL:** the native, readable format. One rule per idea, entities by name or area,
-   resolved and checked when saved, and errors that suggest fixes.
+1. **The rules DSL (`.rules`, done):** the native, readable format. One rule per idea, entities by
+   name, resolved and checked when saved, and errors that suggest fixes ("nothing matches `hallway
+   lite`; did you mean `hallway light`?"). Each rule is translated to one ST program.
+   Rules start with `when` (an event or a condition becoming true), `while` (a state: outputs
+   follow it), `at` (times, `sunrise`, `sunset`, days) or `every`. Conditions include `is`,
+   `opens`/`closes`, `turns on/off`, `goes above/below`, `has been … for`, `motion in`,
+   `nobody home`, `sun is up/down`, `between 22:00 and 06:00`, `on weekdays`; actions include
+   `X on at 60%, warm`, `X on for 20 min`, `X off`, `toggle`, `notify`, `set X to V`, `call`,
+   `wait`, `keep … after`, `only if`, `unless`.
 
    ```text
    while motion in hallway and sun is down
@@ -276,15 +314,15 @@ service call carries a context whose parent is the triggering change, so the log
      coffee maker on for 20 min
    ```
 
-2. **IEC 61131-3 Structured Text (ST):** classic PLC programs loaded as they are. Variables are bound
-   to entities with pragmas, and standard function blocks map one-to-one onto the IR. The first
+2. **IEC 61131-3 Structured Text (`.st`, done):** classic PLC programs loaded as they are. Variables are bound
+   to entities with pragmas. The first
    DSL rule above is exactly this program:
 
    ```iecst
    PROGRAM HallwayLight
    VAR_INPUT
      motion   : BOOL; {entity 'binary_sensor.hallway_motion'}
-     sun_down : BOOL; {expr 'sun is down'}
+     sun_down : BOOL; {entity 'sun.sun' is 'below_horizon'}
    END_VAR
    VAR_OUTPUT
      lamp : BOOL; {entity 'light.hallway' brightness_pct := 60}
@@ -301,13 +339,13 @@ service call carries a context whose parent is the triggering change, so the log
    `TASK` configuration. Instruction List (IL), which IEC 61131-3 edition 3 deprecated, can come
    later as a translation to ST. The graphical languages (LD, FBD, SFC) can come through PLCopen
    XML import.
-3. **UI rule builder:** a panel in the HA frontend that edits rules through the same IR. It renders
+3. **UI rule builder:** a panel in the HA frontend that edits DSL rules. It renders
    back to DSL text, so UI and text edits round-trip.
 4. **Plain English, optional:** *"turn on the hallway light when there's motion after sunset, off 5
    minutes later"* becomes DSL text through a language model, local or via an API. It is shown for
    review before saving, and is off by default.
 5. **HA `automations.yaml` import:** for migration. Triggers, conditions and actions translate to
-   the IR. Templates are supported where the template subset can be compiled; anything else is
+   ST. Templates are supported where the template subset can be compiled; anything else is
    reported, never silently dropped.
 
 Rules are exposed as `automation.*` entities, so the HA frontend can switch them on and off and
@@ -318,10 +356,9 @@ their state when the variable still exists with the same type, as a PLC online c
 
 | Crate | Purpose |
 |---|---|
-| `enbygg-rules` | IR, bytecode VM, function blocks, engine, scheduler, ownership |
-| `enbygg-rules-dsl` | The rules DSL: parser, name resolution, compiler, pretty-printer |
-| `enbygg-rules-st` | IEC 61131-3 Structured Text front end |
-| `enbygg-rules-ha` | HA `automations.yaml` import |
+| `enbygg-rules` | ST parser and compiler, bytecode VM, standard function blocks, engine and IEC tasks, runner (files, live reload, `automation.*` entities, RETAIN) |
+| `enbygg-rules-dsl` | The rules DSL: parser, name resolution, translation to ST |
+| `enbygg-rules-ha` | HA `automations.yaml` import (M2) |
 
 ## 8. Ease of use
 
@@ -368,8 +405,8 @@ Pick wasmi unless it misses the tiny budget by more than 2 MiB or its call overh
 | | Scope | Done when |
 |---|---|---|
 | **M0** | Kernel, HA API, auth, demo integration | The official frontend logs in, shows demo entities and toggles them; unit tests pass |
-| **M1** | Persistence, rules engine and rules DSL with live monitoring, MQTT discovery and Zigbee2MQTT, differential test harness | A real Zigbee2MQTT home runs on a Pi with DSL rules; replay tests in CI |
-| **M2** | Structured Text and HA YAML front ends, UI rule builder; WASM plugin host (wasmi), capability manifest, process plugins | An unmodified ST program and an imported HA automation run; a sandboxed WASM integration controls a real device |
+| **M1** | Persistence, rules engine with Structured Text and the rules DSL (done), live monitoring, MQTT discovery and Zigbee2MQTT, differential test harness | A real Zigbee2MQTT home runs on a Pi with DSL rules; replay tests in CI |
+| **M2** | HA YAML import, UI rule builder and online-monitoring view; WASM plugin host (wasmi), capability manifest, process plugins | An unmodified ST program and an imported HA automation run; a sandboxed WASM integration controls a real device |
 | **M3** | ESPHome, Matter, recorder and history, HA import, plain-English rules | Daily driver for a typical home |
 
 ## 12. Open questions

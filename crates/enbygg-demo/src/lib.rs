@@ -9,7 +9,7 @@ use enbygg_core::domains::sensor::{self, SensorSpec, SensorValue, StateClass};
 use enbygg_core::domains::switch::{self, Switch, SwitchHandle};
 use enbygg_core::entity_id::InvalidEntityId;
 use enbygg_core::ids::random_f64;
-use enbygg_core::{EntityInfo, Hass, ServiceError, async_trait};
+use enbygg_core::{EntityHandle, EntityInfo, Hass, ServiceError, async_trait};
 use parking_lot::Mutex;
 
 pub const PLATFORM: &str = "demo";
@@ -158,6 +158,27 @@ pub fn setup(hass: &Hass) -> Result<(), InvalidEntityId> {
         info("binary_front_door", "Front Door").device_class("door"),
     )?;
 
+    let motion = sensor::add_binary(
+        hass,
+        info("binary_hall_motion", "Hallway Motion").device_class("motion"),
+    )?;
+    motion.set(Some(false));
+    // A household member, so rules can use `nobody home`.
+    let person = EntityHandle::register(
+        hass,
+        "person",
+        EntityInfo::new(PLATFORM, "person_alex")
+            .name("Alex")
+            .icon("mdi:account"),
+    )?;
+    let set_person = move |home: bool| {
+        let mut a = enbygg_core::Attributes::new();
+        a.insert("source".into(), serde_json::json!("demo"));
+        person.write(if home { "home" } else { "not_home" }, a);
+    };
+    set_person(true);
+    register_notify(hass, "phone");
+
     let mut temp = 4.0;
     let mut hum = 42.0;
     temperature.set(SensorValue::Number(temp));
@@ -167,8 +188,30 @@ pub fn setup(hass: &Hass) -> Result<(), InvalidEntityId> {
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(10));
         let mut door_open = false;
+        let mut motion_left = 0u32;
+        let mut away_left = 0u32;
         loop {
             tick.tick().await;
+            // Someone walks through the hallway every few minutes; motion clears after 30 s.
+            if motion_left > 0 {
+                motion_left -= 1;
+                if motion_left == 0 {
+                    motion.set(Some(false));
+                }
+            } else if random_f64() < 1.0 / 18.0 {
+                motion_left = 3;
+                motion.set(Some(true));
+            }
+            // Alex goes out now and then, for about ten minutes.
+            if away_left > 0 {
+                away_left -= 1;
+                if away_left == 0 {
+                    set_person(true);
+                }
+            } else if random_f64() < 1.0 / 180.0 {
+                away_left = 60;
+                set_person(false);
+            }
             temp = (temp + (random_f64() - 0.5) * 0.4).clamp(-25.0, 35.0);
             hum = (hum + (random_f64() - 0.5) * 2.0).clamp(20.0, 80.0);
             temperature.set(SensorValue::Number(temp));
@@ -182,11 +225,48 @@ pub fn setup(hass: &Hass) -> Result<(), InvalidEntityId> {
     });
 
     hass.mark_loaded(PLATFORM);
-    for domain in ["light", "switch", "sensor", "binary_sensor"] {
+    for domain in [
+        "light",
+        "switch",
+        "sensor",
+        "binary_sensor",
+        "person",
+        "notify",
+    ] {
         hass.mark_loaded(&format!("{PLATFORM}.{domain}"));
     }
-    tracing::info!("demo: 3 lights, 1 switch, 3 sensors");
+    hass.mark_loaded("notify");
+    tracing::info!("demo: 3 lights, 1 switch, 4 sensors, 1 person, notify.phone");
     Ok(())
+}
+
+/// `notify.<name>`: the demo has no phone, so messages go to the log.
+fn register_notify(hass: &Hass, name: &str) {
+    let target = name.to_string();
+    let bus_hass = hass.clone();
+    hass.register_service(
+        "notify",
+        name,
+        serde_json::json!({
+            "name": format!("Send a notification to {name}"),
+            "description": "",
+            "fields": {"message": {"required": true, "selector": {"text": {}}}, "title": {"selector": {"text": {}}}},
+        }),
+        enbygg_core::service::SupportsResponse::None,
+        enbygg_core::service::handler(move |call| {
+            let (target, hass) = (target.clone(), bus_hass.clone());
+            async move {
+                let message = call.data.get("message").and_then(|m| m.as_str()).unwrap_or_default().to_string();
+                tracing::info!("notify.{target}: {message}");
+                hass.bus().fire_json(
+                    "enbygg_notification",
+                    serde_json::json!({"target": target, "message": message}),
+                    call.context.clone(),
+                );
+                Ok(None)
+            }
+        }),
+    );
 }
 
 #[cfg(test)]

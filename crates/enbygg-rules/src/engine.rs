@@ -1,0 +1,907 @@
+//! The execution engine: schedules program instances by task and runs each cycle as a PLC
+//! does (IEC 61131-3 §6.8.2):
+//!
+//! 1. **Input**: bound entity values are copied into the instance's variables (the input
+//!    image), so the whole scan sees one consistent snapshot.
+//! 2. **Execute**: the program body runs once, top to bottom.
+//! 3. **Output**: bound outputs whose value changed are written to their entities, and
+//!    requested service calls are issued, after the scan completes.
+//!
+//! The engine is synchronous and deterministic: the caller supplies the time. [`crate::runner`]
+//! drives it from the event bus and a timer.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
+
+use serde_json::{Map, Value as Json, json};
+
+use crate::code::*;
+use crate::value::{DAY_US, Ty, Value};
+use crate::vm::{self, Fault, Machine, ScanEnv, ServiceRequest, WallClock};
+
+/// A service call the engine wants made, and which program instance asked for it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Command {
+    /// `unit/instance`.
+    pub source: String,
+    pub request: ServiceRequest,
+}
+
+/// The last known state of an entity, as the engine reads it.
+#[derive(Clone, Debug, Default)]
+pub struct EntityValue {
+    pub state: String,
+    pub attributes: Map<String, Json>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Status {
+    Running,
+    /// Disabled by the user (`automation.turn_off`).
+    Stopped,
+    /// Stopped by a run-time error until the program is reloaded or restarted.
+    Faulted(Fault),
+}
+
+struct Instance {
+    spec: InstanceSpec,
+    slots: Vec<Value>,
+    status: Status,
+    /// Cyclic tasks: when the next cycle is due.
+    next_due: i64,
+    /// On-change tasks: earliest timer or time-of-day deadline.
+    wake: Option<i64>,
+    dirty: bool,
+    /// Last value written per output binding.
+    last_out: Vec<Option<Value>>,
+    trigger_prev: bool,
+    scans: u64,
+    overruns: u64,
+    last_run: Option<i64>,
+    /// Wall-clock µs of the last scan that issued commands (`last_triggered`).
+    last_action: Option<i64>,
+    /// This instance's entry in `Engine::deadlines`.
+    deadline: Option<i64>,
+}
+
+struct UnitState {
+    name: String,
+    globals: Vec<Value>,
+    global_info: Vec<SlotInfo>,
+    global_inputs: Vec<Binding>,
+    global_outputs: Vec<Binding>,
+    last_global_out: Vec<Option<Value>>,
+    instances: Vec<Instance>,
+}
+
+/// Summary of one program instance, for `automation.*` entities and monitoring.
+#[derive(Clone, Debug)]
+pub struct InstanceInfo {
+    /// `unit/instance`.
+    pub key: String,
+    pub unit: String,
+    pub name: String,
+    pub title: Option<String>,
+    pub task: TaskSpec,
+    pub status: Status,
+    pub scans: u64,
+    pub overruns: u64,
+    pub last_action: Option<i64>,
+}
+
+#[derive(Default)]
+pub struct Engine {
+    units: Vec<UnitState>,
+    entities: HashMap<String, EntityValue>,
+    /// RETAIN values to restore when a unit is loaded for the first time: `unit/instance/path`.
+    retained: HashMap<String, Value>,
+    machine: Machine,
+    /// Wall-clock µs at the start of the current run, for `last_action`.
+    wall_us: i64,
+    // Indices, so a state change touches only the programs that read the entity:
+    /// entity → instances reading it (directly or through a global).
+    readers: HashMap<String, Vec<(usize, usize)>>,
+    /// Entities some program writes.
+    writers: HashSet<String>,
+    /// On-change and event instances waiting to run.
+    pending: Vec<(usize, usize)>,
+    /// (time, unit, instance) of every running instance's next cycle, timer or time of day.
+    deadlines: BTreeSet<(i64, usize, usize)>,
+    /// Instances with an event (SINGLE) task.
+    singles: Vec<(usize, usize)>,
+}
+
+fn key(unit: &str, inst: &str) -> String {
+    format!("{unit}/{inst}")
+}
+
+impl Engine {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Values of RETAIN variables saved by a previous run, restored on cold start.
+    pub fn set_retained(&mut self, retained: HashMap<String, Value>) {
+        self.retained = retained;
+    }
+
+    /// Load (or replace) a compiled unit. Replacing is an online change: variables that keep
+    /// their path and type keep their values, so timers and latches continue.
+    pub fn load(&mut self, name: &str, unit: CompiledUnit, now: i64) {
+        let old = self
+            .units
+            .iter()
+            .position(|u| u.name == name)
+            .map(|i| self.units.remove(i));
+        let mut globals: Vec<Value> = unit.globals.iter().map(|s| s.init.clone()).collect();
+        if let Some(old) = &old {
+            carry_over(&old.global_info, &old.globals, &unit.globals, &mut globals);
+        } else {
+            for (i, s) in unit.globals.iter().enumerate() {
+                if s.retain
+                    && let Some(v) = self.retained.get(&format!("{name}//{}", s.path))
+                {
+                    globals[i] = s.ty.normalize(v.clone());
+                }
+            }
+        }
+        let mut instances = Vec::new();
+        for spec in unit.instances {
+            let mut slots: Vec<Value> = spec.code.slots.iter().map(|s| s.init.clone()).collect();
+            let previous = old
+                .as_ref()
+                .and_then(|o| o.instances.iter().find(|i| i.spec.name == spec.name));
+            let mut status = Status::Running;
+            let mut last_out = vec![None; spec.code.outputs.len()];
+            let (mut scans, mut overruns, mut last_action) = (0, 0, None);
+            match previous {
+                Some(p) => {
+                    carry_over(&p.spec.code.slots, &p.slots, &spec.code.slots, &mut slots);
+                    if p.status == Status::Stopped {
+                        status = Status::Stopped;
+                    }
+                    for (i, b) in spec.code.outputs.iter().enumerate() {
+                        if let Some(j) = p
+                            .spec
+                            .code
+                            .outputs
+                            .iter()
+                            .position(|o| o.entity == b.entity && o.var == b.var)
+                        {
+                            last_out[i] = p.last_out[j].clone();
+                        }
+                    }
+                    (scans, overruns, last_action) = (p.scans, p.overruns, p.last_action);
+                }
+                None => {
+                    for (i, s) in spec.code.slots.iter().enumerate() {
+                        if s.retain
+                            && let Some(v) = self
+                                .retained
+                                .get(&format!("{name}/{}/{}", spec.name, s.path))
+                        {
+                            slots[i] = s.ty.normalize(v.clone());
+                        }
+                    }
+                }
+            }
+            instances.push(Instance {
+                spec,
+                slots,
+                status,
+                next_due: now,
+                wake: None,
+                dirty: true,
+                last_out,
+                trigger_prev: false,
+                scans,
+                overruns,
+                last_run: None,
+                last_action,
+                deadline: None,
+            });
+        }
+        let last_global_out = match &old {
+            Some(o) => unit
+                .global_outputs
+                .iter()
+                .map(|b| {
+                    o.global_outputs
+                        .iter()
+                        .position(|x| x.entity == b.entity && x.var == b.var)
+                        .and_then(|j| o.last_global_out[j].clone())
+                })
+                .collect(),
+            None => vec![None; unit.global_outputs.len()],
+        };
+        let state = UnitState {
+            name: name.to_string(),
+            globals,
+            global_info: unit.globals,
+            global_inputs: unit.global_inputs,
+            global_outputs: unit.global_outputs,
+            last_global_out,
+            instances,
+        };
+        self.units.push(state);
+        self.units.sort_by(|a, b| a.name.cmp(&b.name));
+        self.reindex();
+    }
+
+    /// Rebuild the indices after units were added or removed (positions changed).
+    fn reindex(&mut self) {
+        self.readers.clear();
+        self.writers.clear();
+        self.pending.clear();
+        self.deadlines.clear();
+        self.singles.clear();
+        for (ui, u) in self.units.iter_mut().enumerate() {
+            for b in &u.global_outputs {
+                self.writers.insert(b.entity.clone());
+            }
+            for (ii, inst) in u.instances.iter_mut().enumerate() {
+                let code = &inst.spec.code;
+                for b in code.inputs.iter().chain(&u.global_inputs) {
+                    let r = self.readers.entry(b.entity.clone()).or_default();
+                    if r.last() != Some(&(ui, ii)) {
+                        r.push((ui, ii));
+                    }
+                }
+                for b in &code.outputs {
+                    self.writers.insert(b.entity.clone());
+                }
+                inst.deadline = None;
+                if inst.status != Status::Running {
+                    continue;
+                }
+                let at = match inst.spec.task.kind {
+                    TaskKind::Cyclic { .. } => Some(inst.next_due),
+                    TaskKind::OnChange => inst.wake,
+                    TaskKind::Single { .. } => {
+                        self.singles.push((ui, ii));
+                        None
+                    }
+                };
+                if let Some(t) = at {
+                    self.deadlines.insert((t, ui, ii));
+                    inst.deadline = Some(t);
+                }
+                if inst.dirty && matches!(inst.spec.task.kind, TaskKind::OnChange) {
+                    self.pending.push((ui, ii));
+                }
+            }
+        }
+    }
+
+    /// Move an instance's entry in the deadline index.
+    fn set_deadline(&mut self, ui: usize, ii: usize, at: Option<i64>) {
+        let Some(inst) = self.units.get_mut(ui).and_then(|u| u.instances.get_mut(ii)) else {
+            return;
+        };
+        if inst.deadline == at {
+            return;
+        }
+        if let Some(old) = inst.deadline.take() {
+            self.deadlines.remove(&(old, ui, ii));
+        }
+        if let Some(t) = at {
+            self.deadlines.insert((t, ui, ii));
+            inst.deadline = Some(t);
+        }
+    }
+
+    pub fn remove(&mut self, name: &str) -> bool {
+        let before = self.units.len();
+        self.units.retain(|u| u.name != name);
+        let removed = self.units.len() != before;
+        if removed {
+            self.reindex();
+        }
+        removed
+    }
+
+    pub fn unit_names(&self) -> Vec<String> {
+        self.units.iter().map(|u| u.name.clone()).collect()
+    }
+
+    /// Record an entity's new state. Returns whether any program reads or writes it.
+    pub fn set_entity(&mut self, entity_id: &str, value: Option<EntityValue>) -> bool {
+        match value {
+            Some(v) => {
+                self.entities.insert(entity_id.to_string(), v);
+            }
+            None => {
+                self.entities.remove(entity_id);
+            }
+        }
+        let mut used = self.writers.contains(entity_id);
+        if let Some(readers) = self.readers.get(entity_id) {
+            used = true;
+            for &(ui, ii) in readers {
+                let inst = &mut self.units[ui].instances[ii];
+                if !inst.dirty {
+                    inst.dirty = true;
+                    if matches!(inst.spec.task.kind, TaskKind::OnChange) {
+                        self.pending.push((ui, ii));
+                    }
+                }
+            }
+        }
+        used
+    }
+
+    /// Whether `entity_id` is bound in any loaded program.
+    pub fn uses_entity(&self, entity_id: &str) -> bool {
+        self.readers.contains_key(entity_id) || self.writers.contains(entity_id)
+    }
+
+    /// The earliest time something is due: a cyclic task, a timer or a time of day.
+    pub fn next_deadline(&self) -> Option<i64> {
+        self.deadlines.first().map(|d| d.0)
+    }
+
+    /// Whether some on-change or event program is waiting to run now.
+    pub fn has_pending(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
+    /// Run everything that is due at `now` (monotonic µs) and return the service calls to make.
+    /// `wall_us` is the wall-clock time (µs since the Unix epoch), recorded as `last_triggered`.
+    pub fn run(&mut self, now: i64, clock: WallClock, wall_us: i64) -> Vec<Command> {
+        self.wall_us = wall_us;
+        let mut commands = Vec::new();
+        // Event (SINGLE) tasks can be triggered by other programs' outputs: iterate a few rounds.
+        for round in 0..4 {
+            let mut due: Vec<(i64, usize, usize)> = Vec::new();
+            let running = |units: &[UnitState], ui: usize, ii: usize| {
+                units[ui].instances[ii].status == Status::Running
+            };
+            for (ui, ii) in std::mem::take(&mut self.pending) {
+                if running(&self.units, ui, ii) {
+                    due.push((self.units[ui].instances[ii].spec.task.priority, ui, ii));
+                }
+            }
+            if round == 0 {
+                while let Some(&(t, ui, ii)) = self.deadlines.first() {
+                    if t > now {
+                        break;
+                    }
+                    self.deadlines.pop_first();
+                    let inst = &mut self.units[ui].instances[ii];
+                    inst.deadline = None;
+                    due.push((inst.spec.task.priority, ui, ii));
+                }
+            }
+            for &(ui, ii) in &self.singles {
+                let u = &mut self.units[ui];
+                let inst = &mut u.instances[ii];
+                let TaskKind::Single { trigger } = inst.spec.task.kind else {
+                    continue;
+                };
+                let v = match trigger {
+                    Addr::Glob(g) => u.globals.get(g as usize).is_some_and(Value::as_bool),
+                    _ => false,
+                };
+                let rising = v && !inst.trigger_prev;
+                inst.trigger_prev = v;
+                if rising && inst.status == Status::Running {
+                    due.push((inst.spec.task.priority, ui, ii));
+                }
+            }
+            if due.is_empty() {
+                break;
+            }
+            // IEC: lower PRIORITY numbers run first; equal priorities in declaration order.
+            due.sort_unstable();
+            due.dedup();
+            for (_, ui, ii) in due {
+                self.cycle(ui, ii, now, clock, &mut commands);
+            }
+        }
+        commands
+    }
+
+    /// One cycle of one instance: input image, scan, output image.
+    fn cycle(
+        &mut self,
+        ui: usize,
+        ii: usize,
+        now: i64,
+        clock: WallClock,
+        commands: &mut Vec<Command>,
+    ) {
+        let wall = self.wall_us;
+        let u = &mut self.units[ui];
+        let inst = &mut u.instances[ii];
+        let code = inst.spec.code.clone();
+
+        // 1. Input image.
+        for b in &code.inputs {
+            if let Some(v) = read_binding(b, self.entities.get(&b.entity))
+                && let Addr::Rel(slot) = b.addr
+                && let Some(s) = inst.slots.get_mut(slot as usize)
+            {
+                *s = v;
+            }
+        }
+        refresh_global_inputs(u, &self.entities);
+        let inst = &mut u.instances[ii];
+
+        // 2. Execute.
+        let mut requests = Vec::new();
+        let mut env = ScanEnv {
+            now,
+            clock,
+            requests: &mut requests,
+            budget: vm::DEFAULT_BUDGET,
+            wake: None,
+        };
+        let result = vm::scan(
+            &code,
+            &mut inst.slots,
+            &mut u.globals,
+            &mut env,
+            &mut self.machine,
+        );
+        let wake = env.wake;
+        inst.dirty = false;
+        inst.scans += 1;
+        inst.last_run = Some(now);
+        if let Err(f) = result {
+            tracing::error!("{}: stopped: {f}", key(&u.name, &inst.spec.name));
+            inst.status = Status::Faulted(f);
+            self.set_deadline(ui, ii, None);
+            return;
+        }
+
+        // Scheduling for the next cycle.
+        match inst.spec.task.kind {
+            TaskKind::Cyclic { interval } => {
+                inst.next_due += interval;
+                if inst.next_due <= now {
+                    // Missed cycles are skipped, not run back to back.
+                    let missed = (now - inst.next_due) / interval + 1;
+                    inst.overruns += missed as u64;
+                    inst.next_due += missed * interval;
+                }
+            }
+            TaskKind::OnChange => {
+                let tod = next_tod(&code.tod_wakes, clock.tod).map(|d| now + d);
+                inst.wake = match (wake, tod) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
+                };
+            }
+            TaskKind::Single { .. } => {}
+        }
+
+        // 3. Output image: bound outputs that changed, then requested calls.
+        let first = inst.scans == 1;
+        let mut out = Vec::new();
+        for (i, b) in code.outputs.iter().enumerate() {
+            let Addr::Rel(slot) = b.addr else { continue };
+            let Some(v) = inst.slots.get(slot as usize) else {
+                continue;
+            };
+            if let Some(req) = output_request(
+                b,
+                v,
+                inst.last_out[i].as_ref(),
+                first,
+                self.entities.get(&b.entity),
+            ) {
+                out.push(req);
+            }
+            inst.last_out[i] = Some(v.clone());
+        }
+        for (i, b) in u.global_outputs.iter().enumerate() {
+            let Addr::Glob(g) = b.addr else { continue };
+            let Some(v) = u.globals.get(g as usize) else {
+                continue;
+            };
+            if let Some(req) = output_request(
+                b,
+                v,
+                u.last_global_out[i].as_ref(),
+                u.last_global_out[i].is_none(),
+                self.entities.get(&b.entity),
+            ) {
+                out.push(req);
+            }
+            u.last_global_out[i] = Some(v.clone());
+        }
+        out.extend(requests);
+        let inst = &mut u.instances[ii];
+        let next = match inst.spec.task.kind {
+            TaskKind::Cyclic { .. } => Some(inst.next_due),
+            TaskKind::OnChange => inst.wake,
+            TaskKind::Single { .. } => None,
+        };
+        if !out.is_empty() {
+            inst.last_action = Some(wall);
+            let source = key(&u.name, &inst.spec.name);
+            commands.extend(out.into_iter().map(|request| Command {
+                source: source.clone(),
+                request,
+            }));
+        }
+        self.set_deadline(ui, ii, next);
+    }
+
+    /// Enable or disable a program instance (`unit/instance`). Enabling a faulted instance
+    /// restarts it with its current values.
+    pub fn set_enabled(&mut self, key_: &str, enabled: bool, now: i64) -> bool {
+        for u in &mut self.units {
+            for i in &mut u.instances {
+                if key(&u.name, &i.spec.name) == key_ {
+                    i.status = if enabled {
+                        Status::Running
+                    } else {
+                        Status::Stopped
+                    };
+                    i.dirty = true;
+                    i.next_due = now;
+                    self.reindex();
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// Run a program instance on the next `run`, regardless of its task (`automation.trigger`).
+    pub fn trigger(&mut self, key_: &str) -> bool {
+        let found = self.units.iter().enumerate().find_map(|(ui, u)| {
+            let ii = u
+                .instances
+                .iter()
+                .position(|i| key(&u.name, &i.spec.name) == key_)?;
+            Some((ui, ii, u.instances[ii].spec.task.kind.clone()))
+        });
+        let Some((ui, ii, kind)) = found else {
+            return false;
+        };
+        match kind {
+            TaskKind::Cyclic { .. } => {
+                self.units[ui].instances[ii].next_due = i64::MIN;
+                self.set_deadline(ui, ii, Some(i64::MIN));
+            }
+            _ => {
+                self.units[ui].instances[ii].dirty = true;
+                self.pending.push((ui, ii));
+            }
+        }
+        true
+    }
+
+    pub fn instances(&self) -> Vec<InstanceInfo> {
+        let mut out = Vec::new();
+        for u in &self.units {
+            for i in &u.instances {
+                out.push(InstanceInfo {
+                    key: key(&u.name, &i.spec.name),
+                    unit: u.name.clone(),
+                    name: i.spec.name.clone(),
+                    title: i.spec.code.title.clone(),
+                    task: i.spec.task.clone(),
+                    status: i.status.clone(),
+                    scans: i.scans,
+                    overruns: i.overruns,
+                    last_action: i.last_action,
+                });
+            }
+        }
+        out
+    }
+
+    /// Live values of every visible variable, like a PLC IDE's online view.
+    pub fn monitor(&self) -> Json {
+        let mut units = Vec::new();
+        for u in &self.units {
+            let globals: Map<String, Json> = u
+                .global_info
+                .iter()
+                .zip(&u.globals)
+                .map(|(s, v)| (s.path.clone(), display(s.ty, v)))
+                .collect();
+            let instances: Vec<Json> = u
+                .instances
+                .iter()
+                .map(|i| {
+                    let vars: Map<String, Json> = i
+                        .spec
+                        .code
+                        .slots
+                        .iter()
+                        .zip(&i.slots)
+                        .filter(|(s, _)| s.visible)
+                        .map(|(s, v)| (s.path.clone(), display(s.ty, v)))
+                        .collect();
+                    let status = match &i.status {
+                        Status::Running => json!("running"),
+                        Status::Stopped => json!("stopped"),
+                        Status::Faulted(f) => json!({"fault": f.to_string()}),
+                    };
+                    json!({
+                        "name": i.spec.name,
+                        "program": i.spec.code.name,
+                        "title": i.spec.code.title,
+                        "task": task_json(&i.spec.task),
+                        "status": status,
+                        "scans": i.scans,
+                        "overruns": i.overruns,
+                        "inputs": i.spec.code.inputs.iter().map(|b| json!({"var": b.var, "entity": b.entity})).collect::<Vec<_>>(),
+                        "outputs": i.spec.code.outputs.iter().map(|b| json!({"var": b.var, "entity": b.entity})).collect::<Vec<_>>(),
+                        "vars": vars,
+                    })
+                })
+                .collect();
+            units.push(json!({"unit": u.name, "globals": globals, "instances": instances}));
+        }
+        Json::Array(units)
+    }
+
+    /// Current values of all RETAIN variables, keyed `unit/instance/path` (globals:
+    /// `unit//path`).
+    pub fn retained(&self) -> HashMap<String, Value> {
+        let mut out = self.retained.clone();
+        for u in &self.units {
+            for (s, v) in u.global_info.iter().zip(&u.globals) {
+                if s.retain {
+                    out.insert(format!("{}//{}", u.name, s.path), v.clone());
+                }
+            }
+            for i in &u.instances {
+                for (s, v) in i.spec.code.slots.iter().zip(&i.slots) {
+                    if s.retain {
+                        out.insert(format!("{}/{}/{}", u.name, i.spec.name, s.path), v.clone());
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// The value of a variable, for tests and tools: `unit/instance/path` or `unit//global`.
+    pub fn var(&self, path: &str) -> Option<Value> {
+        let mut parts = path.splitn(3, '/');
+        let (unit, inst, var) = (parts.next()?, parts.next()?, parts.next()?);
+        let u = self.units.iter().find(|u| u.name == unit)?;
+        if inst.is_empty() {
+            let i = u
+                .global_info
+                .iter()
+                .position(|s| s.path.eq_ignore_ascii_case(var))?;
+            return u.globals.get(i).cloned();
+        }
+        let i = u
+            .instances
+            .iter()
+            .find(|i| i.spec.name.eq_ignore_ascii_case(inst))?;
+        let s = i
+            .spec
+            .code
+            .slots
+            .iter()
+            .position(|s| s.path.eq_ignore_ascii_case(var))?;
+        i.slots.get(s).cloned()
+    }
+
+    pub fn status(&self, key_: &str) -> Option<Status> {
+        self.instances()
+            .into_iter()
+            .find(|i| i.key == key_)
+            .map(|i| i.status)
+    }
+}
+
+fn task_json(t: &TaskSpec) -> Json {
+    match t.kind {
+        TaskKind::Cyclic { interval } => {
+            json!({"name": t.name, "kind": "cyclic", "interval_ms": interval as f64 / 1000.0, "priority": t.priority})
+        }
+        TaskKind::Single { .. } => {
+            json!({"name": t.name, "kind": "single", "priority": t.priority})
+        }
+        TaskKind::OnChange => json!({"name": t.name, "kind": "on_change"}),
+    }
+}
+
+fn display(ty: Ty, v: &Value) -> Json {
+    match (ty, v) {
+        (Ty::Time, Value::Time(t)) => crate::value::format_time(*t).into(),
+        (Ty::Tod, Value::Time(t)) => crate::value::format_tod(*t).into(),
+        (_, v) => v.to_json(),
+    }
+}
+
+/// Copy values from an old slot layout into a new one where path and type match.
+fn carry_over(old_info: &[SlotInfo], old: &[Value], new_info: &[SlotInfo], new: &mut [Value]) {
+    let by_path: HashMap<&str, (Ty, &Value)> = old_info
+        .iter()
+        .zip(old)
+        .map(|(s, v)| (s.path.as_str(), (s.ty, v)))
+        .collect();
+    for (s, slot) in new_info.iter().zip(new.iter_mut()) {
+        if let Some((ty, v)) = by_path.get(s.path.as_str())
+            && *ty == s.ty
+        {
+            *slot = (*v).clone();
+        }
+    }
+}
+
+fn refresh_global_inputs(u: &mut UnitState, entities: &HashMap<String, EntityValue>) {
+    for b in &u.global_inputs {
+        if let Some(v) = read_binding(b, entities.get(&b.entity))
+            && let Addr::Glob(g) = b.addr
+            && let Some(s) = u.globals.get_mut(g as usize)
+        {
+            *s = v;
+        }
+    }
+}
+
+/// µs from `now_tod` until the next time of day in `wakes`.
+fn next_tod(wakes: &[i64], now_tod: i64) -> Option<i64> {
+    wakes
+        .iter()
+        .map(|w| {
+            let d = (w - now_tod).rem_euclid(DAY_US);
+            if d == 0 { DAY_US } else { d }
+        })
+        .min()
+}
+
+/// States that read as TRUE for a BOOL bound to an entity.
+const TRUTHY: &[&str] = &[
+    "on",
+    "open",
+    "opening",
+    "closing",
+    "home",
+    "playing",
+    "active",
+    "true",
+    "detected",
+    "locked",
+    "above_horizon",
+];
+
+/// Read an input binding from the entity's state. `None` keeps the variable's last value
+/// (entity missing, unavailable or not convertible).
+fn read_binding(b: &Binding, e: Option<&EntityValue>) -> Option<Value> {
+    let e = e?;
+    let raw: Json = match &b.kind {
+        BindKind::Attribute(a) => e.attributes.get(a)?.clone(),
+        _ => {
+            if matches!(e.state.as_str(), "unavailable" | "unknown") && b.ty != Ty::String {
+                return None;
+            }
+            Json::String(e.state.clone())
+        }
+    };
+    let text = match &raw {
+        Json::String(s) => s.clone(),
+        other => other.to_string(),
+    };
+    Some(match (&b.kind, b.ty) {
+        (BindKind::StateIs(want), _) => Value::Bool(text.eq_ignore_ascii_case(want)),
+        (_, Ty::Bool) => Value::Bool(match raw {
+            Json::Bool(v) => v,
+            Json::Number(n) => n.as_f64().is_some_and(|f| f != 0.0),
+            _ => TRUTHY.contains(&text.to_ascii_lowercase().as_str()),
+        }),
+        (_, Ty::String) => Value::Str(Arc::from(text)),
+        (_, Ty::Tod) => Value::Time(parse_tod(&text)?),
+        (_, Ty::Time) => Value::Time((text.trim().parse::<f64>().ok()? * 1e6).round() as i64),
+        (_, ty) => {
+            let f: f64 = match raw {
+                Json::Number(n) => n.as_f64()?,
+                Json::Bool(v) => f64::from(u8::from(v)),
+                _ => text.trim().parse().ok()?,
+            };
+            ty.normalize(Value::Real(f))
+        }
+    })
+}
+
+fn parse_tod(s: &str) -> Option<i64> {
+    let mut parts = s.trim().split(':');
+    let h: i64 = parts.next()?.parse().ok()?;
+    let m: i64 = parts.next().unwrap_or("0").parse().ok()?;
+    let sec: f64 = parts.next().unwrap_or("0").parse().ok()?;
+    Some((h * 3600 + m * 60) * 1_000_000 + (sec * 1e6) as i64)
+}
+
+/// The service call that brings an entity to an output's value, if one is needed.
+fn output_request(
+    b: &Binding,
+    v: &Value,
+    last: Option<&Value>,
+    first: bool,
+    current: Option<&EntityValue>,
+) -> Option<ServiceRequest> {
+    if last == Some(v) {
+        return None;
+    }
+    let domain = b.entity.split('.').next().unwrap_or_default().to_string();
+    let active = match v {
+        Value::Bool(x) => *x,
+        Value::Int(i) => *i != 0,
+        Value::Real(r) => *r != 0.0,
+        Value::Str(s) => !s.is_empty(),
+        Value::Time(_) => true,
+    };
+    if first || last.is_none() {
+        // After a (re)start only switch things on, never off: restarting enbygg must not turn
+        // off what someone switched on. Skip if the entity already matches.
+        if !active {
+            return None;
+        }
+        if let (Some(cur), Value::Bool(true)) = (current, v)
+            && TRUTHY.contains(&cur.state.as_str())
+            && b.data.is_empty()
+        {
+            return None;
+        }
+    }
+    let mut data = Map::new();
+    let service = match (domain.as_str(), v) {
+        ("cover", Value::Bool(on)) => {
+            if *on {
+                "open_cover"
+            } else {
+                "close_cover"
+            }
+        }
+        ("lock", Value::Bool(on)) => {
+            if *on {
+                "lock"
+            } else {
+                "unlock"
+            }
+        }
+        (_, Value::Bool(true)) => {
+            data.extend(b.data.clone());
+            "turn_on"
+        }
+        (_, Value::Bool(false)) => "turn_off",
+        ("light", Value::Int(_) | Value::Real(_)) => {
+            let pct = v.as_real().clamp(0.0, 100.0);
+            if pct <= 0.0 {
+                "turn_off"
+            } else {
+                data.extend(b.data.clone());
+                data.insert("brightness_pct".into(), json!(pct));
+                "turn_on"
+            }
+        }
+        ("number" | "input_number", _) => {
+            data.insert("value".into(), v.to_json());
+            "set_value"
+        }
+        ("climate", _) => {
+            data.insert("temperature".into(), v.to_json());
+            "set_temperature"
+        }
+        ("select" | "input_select", Value::Str(s)) => {
+            data.insert("option".into(), json!(s.as_ref()));
+            "select_option"
+        }
+        ("input_text" | "text", Value::Str(s)) => {
+            data.insert("value".into(), json!(s.as_ref()));
+            "set_value"
+        }
+        _ => {
+            tracing::warn!("{}: cannot write a {} value to {}", b.var, b.ty, b.entity);
+            return None;
+        }
+    };
+    Some(ServiceRequest {
+        domain,
+        service: service.to_string(),
+        entity_id: Some(b.entity.clone()),
+        data,
+    })
+}
