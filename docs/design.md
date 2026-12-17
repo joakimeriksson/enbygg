@@ -49,8 +49,8 @@ Notes from reading the code:
 Goals, in priority order:
 
 1. **Wire compatibility.** The official frontend and Companion apps work unchanged against one pinned
-   HA version (see §8).
-2. **Small and fast.** Budgets are enforced in CI (§9).
+   HA version (see §9).
+2. **Small and fast.** Budgets are enforced in CI (§10).
 3. **Robust.** A misbehaving integration or a malformed payload never takes the house down.
 4. **Easy to use.** One binary, no restarts, clear errors, safe mode.
 5. **Safe extensibility.** Third-party integrations run sandboxed, with only the permissions they
@@ -86,7 +86,8 @@ Python integrations in-process.
 | `enbygg-ha-api` | HA WebSocket and REST APIs, auth, frontend serving | M0 |
 | `enbygg-demo` | Demo entities (lights, switch, sensors) | M0 |
 | `enbygg` | The binary: config, CLI, wiring | M0 |
-| `enbygg-automation` | YAML-compatible automations, scripts, templates (minijinja) | M1 |
+| `enbygg-rules`, `enbygg-rules-dsl` | Rules engine (IR + VM) and the rules DSL (§7) | M1 |
+| `enbygg-rules-st`, `enbygg-rules-ha` | IEC 61131-3 Structured Text and HA YAML front ends (§7) | M2 |
 | `enbygg-mqtt` | MQTT discovery, Zigbee2MQTT | M1 |
 | `enbygg-wasm` | WASM plugin host | M2 |
 | `enbygg-plugin-proc` | Process plugins, hars plugin protocol | M2 |
@@ -169,7 +170,7 @@ state to HA's state string and attributes in one place, so every integration get
 2. **WASM plugins (M2)** for the long tail, and safe to install:
    - Runtime: [wasmi](https://github.com/wasmi-labs/wasmi), an interpreter, not wasmtime. Integration
      code mostly waits on I/O, so interpreter speed is fine. A much smaller binary is the point, and
-     it must be measured (§9).
+     it must be measured (§10).
    - **The host provides the networking.** Plugins call host functions for mDNS, UDP, TCP, HTTP, TLS
      and MQTT. They get no raw sockets.
    - **Each plugin is scoped by a manifest.** It declares which hosts, ports, service types and entity
@@ -184,16 +185,154 @@ state to HA's state string and attributes in one place, so every integration get
 3. **Process plugins (M2)** for Python, Node or heavy code: hars's newline-delimited JSON-RPC protocol
    (ADR 0011), unchanged, so plugins work in both projects.
 
-## 7. Ease of use
+## 7. Automations: one engine, many languages
+
+**Requirement: automations must be much easier than in HA.** HA mixes YAML and Jinja, refers to
+opaque device ids, needs pairs of automations plus timer helpers for everyday cases, splits one
+idea across automations, scripts, scenes, helpers and blueprints, and makes "why didn't it fire?"
+hard to answer.
+
+enbygg separates **how a rule is written** from **how it runs**. Every way of writing rules compiles
+to one intermediate representation (IR), and one engine runs it.
+
+```
+ rules DSL ─┐
+ IEC 61131-3 ST ─┤
+ UI rule builder ─┼──► compiler ──► Rule IR ──► engine (in enbygg-core's event loop)
+ plain English (LLM) ─┤          (typed,                 │
+ HA automations.yaml ─┘           checked)               └─► service calls, desired states
+```
+
+### The IR is a PLC-style dataflow program
+
+Home automation logic is mostly what PLCs do well. "On while motion, off 5 min after" is an
+off-delay timer (TOF). "Once per press" is a rising-edge detector (R_TRIG). "Alarm until reset" is
+a set/reset latch (SR). So the IR is a small typed dataflow language:
+
+- **Signals:** typed slots (`BOOL`, `NUM`, `TEXT`, `TIME`, `DURATION`) in a flat array per program.
+  *Input* signals are bound to entity states or attributes (`binary_sensor.hallway_motion` → `BOOL`,
+  `sensor.outdoor_temperature` → `NUM`), to time (`sun is down`, `07:00..22:00`, weekday) or to events.
+- **Expressions** are compiled to straight-line bytecode over slots: no allocation, no parsing at
+  run time, no Jinja.
+- **Function blocks with state:** IEC 61131-3's standard set (TON, TOF, TP, R_TRIG, F_TRIG, SR, RS,
+  CTU, CTD) plus home ones: `debounce`, `hysteresis`, `schedule`, `presence`.
+- **Outputs:**
+  - *level* outputs: "this light should be on at 60%". The engine writes a level output only when it
+    changes, and owns that light while the condition holds.
+  - *edge* actions: "on rising edge, notify phone".
+
+### Execution: event-driven, PLC-equivalent
+
+A PLC scans its whole program every few milliseconds. That wastes CPU in a home, where nothing
+happens most of the time. The enbygg engine:
+
+- keeps an index from each entity to the programs that read it. A state change marks only those
+  programs dirty;
+- re-runs a dirty program's compiled code until its outputs are stable (a fixpoint). For programs
+  without side effects inside a scan, that gives the same results as a cyclic scan;
+- keeps timers in one min-heap. The engine sleeps until the next deadline, so idle CPU is zero;
+- offers optional cyclic tasks (`TASK fast (INTERVAL := T#100ms)`) for imported PLC code that
+  expects them;
+- runs in one task on the kernel's *lossless* bus feed, so no change is ever skipped. Changes that
+  arrive together are evaluated as one batch.
+
+Targets: under 2 µs to evaluate a typical rule after a state change on a Pi 4; 10,000 rules within
+the Pi budget; zero allocations on the evaluation path.
+
+### Actuator ownership and manual override
+
+HA gives no help when two automations fight over one light, or when a person switches off a light
+an automation turned on. enbygg handles both:
+
+- **Owner:** each level output has one owner (a rule). A second rule driving the same output is a
+  compile-time error unless priorities are declared.
+- **Override:** a manual change (one whose context did not come from the engine) suspends the
+  owning rule for that output until the rule's condition next turns false and then true again.
+  This is configurable per rule (`override: until next trigger | for 30 min | never`).
+
+### Explainability, like PLC online monitoring
+
+The IR is a dataflow graph, so every node has a current value. The rule view shows the program
+with live values: green for true and red for false, each timer's remaining time, and the last
+evaluation of each condition. "Why didn't it fire?" is answered by reading the screen. Every
+service call carries a context whose parent is the triggering change, so the logbook can say
+*"Hallway light on: rule hallway-motion, because Hallway motion detected at 21:03"*.
+
+### Ways to write rules
+
+1. **The rules DSL:** the native, readable format. One rule per idea, entities by name or area,
+   resolved and checked when saved, and errors that suggest fixes.
+
+   ```text
+   while motion in hallway and sun is down
+     hallway light on at 60%
+     keep 5 min after
+
+   when front door opens and nobody home
+     notify phone "Front door opened!"
+
+   at 07:00 on weekdays
+     kitchen ceiling on at 30%, warm
+     coffee maker on for 20 min
+   ```
+
+2. **IEC 61131-3 Structured Text (ST):** classic PLC programs loaded as they are. Variables are bound
+   to entities with pragmas, and standard function blocks map one-to-one onto the IR. The first
+   DSL rule above is exactly this program:
+
+   ```iecst
+   PROGRAM HallwayLight
+   VAR_INPUT
+     motion   : BOOL; {entity 'binary_sensor.hallway_motion'}
+     sun_down : BOOL; {expr 'sun is down'}
+   END_VAR
+   VAR_OUTPUT
+     lamp : BOOL; {entity 'light.hallway' brightness_pct := 60}
+   END_VAR
+   VAR
+     off_delay : TOF;
+   END_VAR
+   off_delay(IN := motion AND sun_down, PT := T#5m);
+   lamp := off_delay.Q;
+   END_PROGRAM
+   ```
+
+   Scope: ST programs, function blocks and functions, the elementary types, standard FBs, and
+   `TASK` configuration. Instruction List (IL), which IEC 61131-3 edition 3 deprecated, can come
+   later as a translation to ST. The graphical languages (LD, FBD, SFC) can come through PLCopen
+   XML import.
+3. **UI rule builder:** a panel in the HA frontend that edits rules through the same IR. It renders
+   back to DSL text, so UI and text edits round-trip.
+4. **Plain English, optional:** *"turn on the hallway light when there's motion after sunset, off 5
+   minutes later"* becomes DSL text through a language model, local or via an API. It is shown for
+   review before saving, and is off by default.
+5. **HA `automations.yaml` import:** for migration. Triggers, conditions and actions translate to
+   the IR. Templates are supported where the template subset can be compiled; anything else is
+   reported, never silently dropped.
+
+Rules are exposed as `automation.*` entities, so the HA frontend can switch them on and off and
+trigger them. Saving a rule file recompiles and swaps that program live. Its function blocks keep
+their state when the variable still exists with the same type, as a PLC online change does.
+
+### Crates
+
+| Crate | Purpose |
+|---|---|
+| `enbygg-rules` | IR, bytecode VM, function blocks, engine, scheduler, ownership |
+| `enbygg-rules-dsl` | The rules DSL: parser, name resolution, compiler, pretty-printer |
+| `enbygg-rules-st` | IEC 61131-3 Structured Text front end |
+| `enbygg-rules-ha` | HA `automations.yaml` import |
+
+## 8. Ease of use
 
 - **One static binary.** Default config is written on first start; no YAML is needed to see the UI.
 - **Nothing needs a restart.** Config, automations and integrations reload live (M1+).
 - **Safe mode:** `--safe-mode` starts with no integrations.
 - **Errors name the file, line and key**, and appear in the UI as repairs.
-- **Import from HA (M3):** `.storage` registries and `automations.yaml`.
+- **Import from HA (M3):** `.storage` registries; `automations.yaml` through the rules engine (§7).
 - **Upgrades can be rolled back:** the previous binary is kept next to the current one.
 
-## 8. Compatibility and testing
+## 9. Compatibility and testing
 
 - Pinned versions: HA **2026.11.2**, frontend **20261028.6**. Upgrading is a deliberate change with
   its own PR.
@@ -202,7 +341,7 @@ state to HA's state string and attributes in one place, so every integration get
   normalised messages are diffed in CI.
 - Unit tests in each crate. End-to-end tests drive the WebSocket API with a real client.
 
-## 9. Budgets
+## 10. Budgets
 
 These are proposed targets, checked in CI from M1:
 
@@ -224,20 +363,23 @@ wasmtime, then record:
 
 Pick wasmi unless it misses the tiny budget by more than 2 MiB or its call overhead exceeds 50 µs.
 
-## 10. Milestones
+## 11. Milestones
 
 | | Scope | Done when |
 |---|---|---|
 | **M0** | Kernel, HA API, auth, demo integration | The official frontend logs in, shows demo entities and toggles them; unit tests pass |
-| **M1** | Persistence, automations and templates, MQTT discovery and Zigbee2MQTT, differential test harness | A real Zigbee2MQTT home runs on a Pi; replay tests in CI |
-| **M2** | WASM plugin host (wasmi), capability manifest, process plugins | A sandboxed WASM integration controls a real device |
-| **M3** | ESPHome, Matter, recorder and history, HA import | Daily driver for a typical home |
+| **M1** | Persistence, rules engine and rules DSL with live monitoring, MQTT discovery and Zigbee2MQTT, differential test harness | A real Zigbee2MQTT home runs on a Pi with DSL rules; replay tests in CI |
+| **M2** | Structured Text and HA YAML front ends, UI rule builder; WASM plugin host (wasmi), capability manifest, process plugins | An unmodified ST program and an imported HA automation run; a sandboxed WASM integration controls a real device |
+| **M3** | ESPHome, Matter, recorder and history, HA import, plain-English rules | Daily driver for a typical home |
 
-## 11. Open questions
+## 12. Open questions
 
 - Should we persist registries in HA's exact `.storage` formats, for a side-by-side migration path,
   or in our own? Current plan: HA's format.
 - How should WASM plugins handle config flows (UI setup)? Likely declarative schemas in the manifest
   plus a `config_flow_step` export.
+- Rules DSL details: the exact grammar, units (`60%`, `5 min`, `warm`) and how names resolve
+  (entity name, then area, then fuzzy match with confirmation).
+- How ST programs and DSL rules share named signals (global variables vs entities).
 - Should enbygg ship translations? The frontend shows raw state strings without backend
   translations; M1 will extract them from the pinned HA version.
