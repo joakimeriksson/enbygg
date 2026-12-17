@@ -1,0 +1,262 @@
+//! `enbygg`: a minimal Home Assistant core.
+//!
+//! ```text
+//! enbygg [--config DIR] [--frontend DIR] [--port N] [--safe-mode] [--verbose]
+//! ```
+
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::sync::Arc;
+
+use enbygg_core::{CoreConfig, Hass};
+use enbygg_ha_api::auth::Auth;
+use enbygg_ha_api::frontend::Frontend;
+use enbygg_ha_api::{AppState, FRONTEND_VERSION, HA_VERSION};
+use serde::{Deserialize, Serialize};
+
+const CONFIG_FILE: &str = "enbygg.toml";
+const DEFAULT_FRONTEND: &str = ".cache/frontend/hass_frontend";
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+struct Config {
+    core: CoreConfig,
+    http: HttpConfig,
+    demo: DemoConfig,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(default)]
+struct HttpConfig {
+    bind: IpAddr,
+    port: u16,
+}
+
+impl Default for HttpConfig {
+    fn default() -> Self {
+        Self {
+            bind: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            port: 8123,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(default)]
+struct DemoConfig {
+    enabled: bool,
+}
+
+impl Default for DemoConfig {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
+}
+
+#[derive(Debug)]
+struct Args {
+    config_dir: PathBuf,
+    frontend: Option<PathBuf>,
+    port: Option<u16>,
+    safe_mode: bool,
+    verbose: bool,
+}
+
+const USAGE: &str = "\
+enbygg: a minimal Home Assistant core
+
+Usage: enbygg [options]
+
+Options:
+  --config DIR     Configuration directory (default: ./config)
+  --frontend DIR   hass_frontend directory (default: $ENBYGG_FRONTEND, then ./.cache/frontend/hass_frontend)
+  --port N         HTTP port (overrides enbygg.toml)
+  --safe-mode      Start without integrations
+  --verbose        Debug logging
+  --version        Print versions
+  --help           This text
+
+Environment:
+  ENBYGG_ADMIN_PASSWORD   Password for the owner account created on first start";
+
+fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Option<Args>, String> {
+    let mut args = Args {
+        config_dir: PathBuf::from("config"),
+        frontend: std::env::var_os("ENBYGG_FRONTEND").map(PathBuf::from),
+        port: None,
+        safe_mode: false,
+        verbose: false,
+    };
+    while let Some(a) = it.next() {
+        let mut value = |name: &str| it.next().ok_or(format!("{name} needs a value"));
+        match a.as_str() {
+            "--config" => args.config_dir = PathBuf::from(value("--config")?),
+            "--frontend" => args.frontend = Some(PathBuf::from(value("--frontend")?)),
+            "--port" => {
+                let v = value("--port")?;
+                args.port = Some(v.parse().map_err(|_| format!("invalid port: {v}"))?);
+            }
+            "--safe-mode" => args.safe_mode = true,
+            "--verbose" | "-v" => args.verbose = true,
+            "--version" | "-V" => {
+                println!(
+                    "enbygg {} (HA API {HA_VERSION}, frontend {FRONTEND_VERSION})",
+                    env!("CARGO_PKG_VERSION")
+                );
+                return Ok(None);
+            }
+            "--help" | "-h" => {
+                println!("{USAGE}");
+                return Ok(None);
+            }
+            other => return Err(format!("unknown option: {other}\n\n{USAGE}")),
+        }
+    }
+    if args.frontend.is_none() && Path::new(DEFAULT_FRONTEND).join("index.html").exists() {
+        args.frontend = Some(PathBuf::from(DEFAULT_FRONTEND));
+    }
+    Ok(Some(args))
+}
+
+/// Read `enbygg.toml`, writing the defaults on first start so there is something to edit.
+fn load_config(dir: &Path) -> Result<Config, String> {
+    let path = dir.join(CONFIG_FILE);
+    match std::fs::read_to_string(&path) {
+        Ok(text) => toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let config = Config::default();
+            let text = toml::to_string_pretty(&config).map_err(|e| e.to_string())?;
+            let header = "# enbygg configuration. See docs/design.md.\n\n";
+            std::fs::write(&path, format!("{header}{text}"))
+                .map_err(|e| format!("{}: {e}", path.display()))?;
+            tracing::info!("wrote default configuration to {}", path.display());
+            Ok(config)
+        }
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+async fn run(args: Args) -> Result<(), String> {
+    std::fs::create_dir_all(&args.config_dir)
+        .map_err(|e| format!("{}: {e}", args.config_dir.display()))?;
+    let config_dir = std::fs::canonicalize(&args.config_dir).unwrap_or(args.config_dir.clone());
+    let config = load_config(&config_dir)?;
+
+    let hass = Hass::new(config.core.clone());
+    enbygg_core::domains::setup(&hass);
+    if args.safe_mode {
+        tracing::warn!("safe mode: no integrations loaded");
+    } else if config.demo.enabled {
+        #[cfg(feature = "demo")]
+        enbygg_demo::setup(&hass).map_err(|e| format!("demo: {e}"))?;
+    }
+
+    let auth = Arc::new(Auth::load(&config_dir));
+    let password = std::env::var("ENBYGG_ADMIN_PASSWORD").ok();
+    match auth.create_owner_if_needed(password) {
+        Ok(Some((user, pw))) => tracing::warn!(
+            "created the owner account: username `{user}`, password `{pw}`; change it under Profile"
+        ),
+        Ok(None) => {}
+        Err(e) => return Err(format!("creating the owner account: {e:?}")),
+    }
+
+    let frontend = match &args.frontend {
+        Some(dir) => match Frontend::load(dir) {
+            Ok(f) => {
+                tracing::info!("serving the frontend from {}", dir.display());
+                Some(f)
+            }
+            Err(e) => {
+                tracing::warn!("no frontend at {} ({e}); API only", dir.display());
+                None
+            }
+        },
+        None => {
+            tracing::warn!("no frontend; run scripts/fetch-frontend.sh for the HA UI. API only");
+            None
+        }
+    };
+
+    let state = AppState::new(hass, auth, &config_dir, frontend);
+    let addr = SocketAddr::new(config.http.bind, args.port.unwrap_or(config.http.port));
+    enbygg_ha_api::serve(state, addr, async {
+        let _ = tokio::signal::ctrl_c().await;
+        tracing::info!("shutting down");
+    })
+    .await
+    .map_err(|e| format!("HTTP server on {addr}: {e}"))
+}
+
+fn main() -> ExitCode {
+    let args = match parse_args(std::env::args().skip(1)) {
+        Ok(Some(a)) => a,
+        Ok(None) => return ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::from(2);
+        }
+    };
+    tracing_subscriber::fmt()
+        .with_target(false)
+        .with_max_level(if args.verbose {
+            tracing::Level::DEBUG
+        } else {
+            tracing::Level::INFO
+        })
+        .init();
+    // One thread is plenty for a home and keeps memory low (docs/design.md §9).
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("cannot start the runtime: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match runtime.block_on(run(args)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            tracing::error!("{e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(v: &[&str]) -> Result<Option<Args>, String> {
+        parse_args(v.iter().map(|s| s.to_string()))
+    }
+
+    #[test]
+    fn parses_options() {
+        let a = args(&["--config", "/tmp/x", "--port", "9000", "--safe-mode"])
+            .unwrap()
+            .unwrap();
+        assert_eq!(a.config_dir, PathBuf::from("/tmp/x"));
+        assert_eq!(a.port, Some(9000));
+        assert!(a.safe_mode);
+        assert!(args(&["--port", "x"]).is_err());
+        assert!(args(&["--bogus"]).is_err());
+        assert!(args(&["--config"]).is_err());
+    }
+
+    #[test]
+    fn default_config_round_trips() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = load_config(dir.path()).unwrap();
+        assert!(dir.path().join(CONFIG_FILE).exists());
+        let second = load_config(dir.path()).unwrap();
+        assert_eq!(first.core, second.core);
+        assert_eq!(second.http.port, 8123);
+        std::fs::write(dir.path().join(CONFIG_FILE), "[http]\nport = \"x\"\n").unwrap();
+        let err = load_config(dir.path()).unwrap_err();
+        assert!(err.contains(CONFIG_FILE), "{err}");
+    }
+}

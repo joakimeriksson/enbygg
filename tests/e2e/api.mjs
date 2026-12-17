@@ -1,0 +1,117 @@
+// End-to-end check of enbygg's auth flow, REST and WebSocket API, the way the HA frontend uses them.
+const BASE = process.argv[2] ?? "http://127.0.0.1:18123";
+const client_id = `${BASE}/`;
+const ok = (cond, msg) => { if (!cond) { console.error("FAIL:", msg); process.exit(1); } console.log("ok:", msg); };
+
+const index = await fetch(`${BASE}/`);
+const html = await index.text();
+ok(index.status === 200 && html.includes("#2980b9") && !html.includes("{{"), "index.html rendered");
+const js = await fetch(`${BASE}/lovelace/0`);
+ok(js.status === 200, "panel path serves the app");
+const authorize = await fetch(`${BASE}/auth/authorize?response_type=code&client_id=x`);
+ok(authorize.status === 200, "authorize page");
+
+const verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+const challenge = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
+const flow = await (await fetch(`${BASE}/auth/login_flow`, {
+  method: "POST", headers: { "content-type": "application/json" },
+  body: JSON.stringify({ client_id, handler: ["homeassistant", null], redirect_uri: `${BASE}/?auth_callback=1`,
+    code_challenge: challenge, code_challenge_method: "S256" }),
+})).json();
+ok(flow.type === "form" && flow.flow_id, "login flow started");
+const bad = await (await fetch(`${BASE}/auth/login_flow/${flow.flow_id}`, {
+  method: "POST", headers: { "content-type": "application/json" },
+  body: JSON.stringify({ client_id, username: "admin", password: "nope" }),
+})).json();
+ok(bad.errors?.base === "invalid_auth", "wrong password rejected");
+const done = await (await fetch(`${BASE}/auth/login_flow/${flow.flow_id}`, {
+  method: "POST", headers: { "content-type": "application/json" },
+  body: JSON.stringify({ client_id, username: "admin", password: process.env.ENBYGG_ADMIN_PASSWORD ?? "devpass" }),
+})).json();
+ok(done.type === "create_entry", "logged in");
+const tok = await (await fetch(`${BASE}/auth/token`, {
+  method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" },
+  body: new URLSearchParams({ grant_type: "authorization_code", client_id, code: done.result, code_verifier: verifier }),
+})).json();
+ok(tok.access_token && tok.refresh_token, "token exchanged with PKCE");
+const H = { authorization: `Bearer ${tok.access_token}` };
+
+ok((await fetch(`${BASE}/api/`)).status === 401, "REST needs a token");
+const states = await (await fetch(`${BASE}/api/states`, { headers: H })).json();
+ok(states.length >= 7, `REST /api/states (${states.length} entities)`);
+const changed = await (await fetch(`${BASE}/api/services/switch/toggle`, {
+  method: "POST", headers: { ...H, "content-type": "application/json" },
+  body: JSON.stringify({ entity_id: "switch.coffee_maker" }),
+})).json();
+ok(changed.length === 1 && changed[0].state === "on", "REST service call returns changed states");
+
+const ws = new WebSocket(`${BASE.replace("http", "ws")}/api/websocket`);
+const inbox = [];
+let waiters = [];
+ws.onmessage = (e) => {
+  const data = JSON.parse(e.data);
+  for (const m of Array.isArray(data) ? data : [data]) inbox.push(m);
+  waiters.forEach((w) => w()); waiters = [];
+};
+const next = async (pred, what) => {
+  const deadline = Date.now() + 3000;
+  for (;;) {
+    const i = inbox.findIndex(pred);
+    if (i >= 0) return inbox.splice(i, 1)[0];
+    if (Date.now() > deadline) { console.error("FAIL: timed out waiting for", what, JSON.stringify(inbox)); process.exit(1); }
+    await new Promise((r) => { waiters.push(r); setTimeout(r, 100); });
+  }
+};
+await new Promise((r) => (ws.onopen = r));
+ok((await next((m) => m.type === "auth_required", "auth_required")).ha_version === "2026.11.2", "auth_required");
+ws.send(JSON.stringify({ type: "auth", access_token: tok.access_token }));
+await next((m) => m.type === "auth_ok", "auth_ok");
+ok(true, "WebSocket auth_ok");
+
+let id = 0;
+const send = (msg) => { const i = ++id; ws.send(JSON.stringify({ id: i, ...msg })); return i; };
+const resultOf = (i) => next((m) => m.id === i && m.type === "result", `result ${i}`);
+
+let i = send({ type: "supported_features", features: { coalesce_messages: 1 } });
+ok((await resultOf(i)).success, "supported_features");
+const sub = send({ type: "subscribe_entities" });
+ok((await resultOf(sub)).success, "subscribe_entities");
+const initial = await next((m) => m.id === sub && m.type === "event" && m.event.a, "initial entities");
+const lamp = initial.event.a["light.living_room_lamp"];
+ok(lamp?.s === "off" && lamp.a.friendly_name === "Living Room Lamp", "compressed initial state");
+
+for (const type of ["get_config", "get_services", "get_panels", "auth/current_user",
+  "config/entity_registry/list_for_display", "config/device_registry/list", "frontend/get_themes",
+  "lovelace/resources", "repairs/list_issues"]) {
+  const r = await resultOf(send({ type }));
+  ok(r.success, type);
+}
+ok(!(await resultOf(send({ type: "lovelace/config", url_path: null, force: false }))).success,
+  "lovelace/config not found (frontend generates a dashboard)");
+const unknown = await resultOf(send({ type: "nope/nothing" }));
+ok(unknown.error?.code === "unknown_command", "unknown commands answered like HA");
+
+i = send({ type: "call_service", domain: "light", service: "turn_on",
+  service_data: { brightness_pct: 50 }, target: { entity_id: "light.living_room_lamp" } });
+const change = await next((m) => m.id === sub && m.type === "event" && m.event.c?.["light.living_room_lamp"], "state diff");
+const plus = change.event.c["light.living_room_lamp"]["+"];
+ok(plus.s === "on" && plus.a.brightness === 128 && plus.c?.user_id, "diff with state, attributes and user context");
+const res = await resultOf(i);
+ok(res.success && res.result.context.user_id, "call_service result with context");
+
+const bad2 = await resultOf(send({ type: "call_service", domain: "light", service: "turn_on",
+  service_data: { entity_id: "light.living_room_lamp", brightness: 999 } }));
+ok(bad2.error?.code === "invalid_format", "invalid service data rejected");
+
+const tpl = send({ type: "render_template", template: "{{ states('light.living_room_lamp') }}", variables: {} });
+const rendered = await next((m) => m.id === tpl && m.type === "event", "template event");
+ok(rendered.event.result === "on", "render_template");
+
+i = send({ type: "frontend/set_user_data", key: "core", value: { showAdvanced: true } });
+ok((await resultOf(i)).success, "set user data");
+const ud = await resultOf(send({ type: "frontend/get_user_data", key: "core" }));
+ok(ud.result.value.showAdvanced === true, "get user data");
+
+ws.close();
+console.log("ALL PASSED");
+process.exit(0);

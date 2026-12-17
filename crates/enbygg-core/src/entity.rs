@@ -1,0 +1,224 @@
+//! Entities: what an integration describes, the handle it publishes state through, and the
+//! per-domain component that routes service calls to entities.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use parking_lot::{Mutex, RwLock};
+use serde_json::Value;
+
+use crate::context::Context;
+use crate::entity_id::{EntityId, InvalidEntityId};
+use crate::hass::Hass;
+use crate::registry::{EntityCategory, NewEntry, free_entity_id};
+use crate::service::{ServiceData, target_entity_ids};
+use crate::state::{Attributes, STATE_UNAVAILABLE};
+
+/// How long a service call's context sticks to the entity it targeted (HA's
+/// `CONTEXT_RECENT_TIME`): the state write that follows is attributed to that call.
+const CONTEXT_RECENT: Duration = Duration::from_secs(5);
+
+/// An entity as its integration describes it.
+#[derive(Debug, Clone, Default)]
+pub struct EntityInfo {
+    /// The integration's domain, e.g. `demo` or `mqtt`.
+    pub platform: String,
+    /// Stable id within the platform. With one, the entity is in the registry and keeps its
+    /// `entity_id` (and user overrides) across restarts.
+    pub unique_id: Option<String>,
+    pub name: Option<String>,
+    pub icon: Option<String>,
+    pub device_class: Option<String>,
+    pub entity_category: Option<EntityCategory>,
+}
+
+impl EntityInfo {
+    pub fn new(platform: &str, unique_id: &str) -> Self {
+        Self {
+            platform: platform.to_string(),
+            unique_id: Some(unique_id.to_string()),
+            ..Default::default()
+        }
+    }
+
+    pub fn name(mut self, name: &str) -> Self {
+        self.name = Some(name.to_string());
+        self
+    }
+
+    pub fn icon(mut self, icon: &str) -> Self {
+        self.icon = Some(icon.to_string());
+        self
+    }
+
+    pub fn device_class(mut self, device_class: &str) -> Self {
+        self.device_class = Some(device_class.to_string());
+        self
+    }
+
+    pub fn category(mut self, category: EntityCategory) -> Self {
+        self.entity_category = Some(category);
+        self
+    }
+}
+
+/// What an integration holds to publish one entity's state. Cheap to clone.
+#[derive(Clone)]
+pub struct EntityHandle(Arc<HandleInner>);
+
+struct HandleInner {
+    hass: Hass,
+    entity_id: EntityId,
+    info: EntityInfo,
+    context: Mutex<Option<(Context, Instant)>>,
+}
+
+impl EntityHandle {
+    /// Pick (or look up) the entity id for a new entity of `domain`.
+    pub fn register(hass: &Hass, domain: &str, info: EntityInfo) -> Result<Self, InvalidEntityId> {
+        let suggested = info
+            .name
+            .clone()
+            .or_else(|| info.unique_id.clone())
+            .unwrap_or_else(|| info.platform.clone());
+        let states = hass.states();
+        let entity_id = match &info.unique_id {
+            Some(unique_id) => hass.entities().get_or_create(
+                domain,
+                NewEntry {
+                    platform: info.platform.clone(),
+                    unique_id: unique_id.clone(),
+                    original_name: info.name.clone(),
+                    original_icon: info.icon.clone(),
+                    device_class: info.device_class.clone(),
+                    entity_category: info.entity_category,
+                },
+                &suggested,
+                |id| states.get(id).is_some(),
+            )?,
+            None => free_entity_id(domain, &suggested, |id| {
+                states.get(id).is_some() || hass.entities().contains(id)
+            })?,
+        };
+        Ok(Self(Arc::new(HandleInner {
+            hass: hass.clone(),
+            entity_id,
+            info,
+            context: Mutex::new(None),
+        })))
+    }
+
+    pub fn entity_id(&self) -> &EntityId {
+        &self.0.entity_id
+    }
+
+    pub fn hass(&self) -> &Hass {
+        &self.0.hass
+    }
+
+    pub fn info(&self) -> &EntityInfo {
+        &self.0.info
+    }
+
+    /// Attribute the next state write(s) to this context (a service call that targeted us).
+    pub fn set_context(&self, context: Context) {
+        *self.0.context.lock() = Some((context, Instant::now()));
+    }
+
+    fn current_context(&self) -> Context {
+        match &*self.0.context.lock() {
+            Some((ctx, at)) if at.elapsed() < CONTEXT_RECENT => ctx.clone(),
+            _ => Context::default(),
+        }
+    }
+
+    /// Write the state with domain attributes; the entity's own attributes (`device_class`,
+    /// `friendly_name`, `icon`) are appended, and user overrides from the registry win.
+    pub fn write(&self, state: &str, mut attributes: Attributes) {
+        let entry = self.hass().entities().get(self.entity_id().as_str());
+        let info = self.info();
+        if let Some(dc) = &info.device_class {
+            attributes.insert("device_class".into(), Value::String(dc.clone()));
+        }
+        let name = entry
+            .as_ref()
+            .and_then(|e| e.name.clone())
+            .or_else(|| info.name.clone());
+        if let Some(n) = name {
+            attributes.insert("friendly_name".into(), Value::String(n));
+        }
+        let icon = entry
+            .as_ref()
+            .and_then(|e| e.icon.clone())
+            .or_else(|| info.icon.clone());
+        if let Some(i) = icon {
+            attributes.insert("icon".into(), Value::String(i));
+        }
+        let result = self.hass().states().set(
+            self.entity_id().clone(),
+            state,
+            attributes,
+            false,
+            self.current_context(),
+        );
+        if let Err(e) = result {
+            tracing::warn!(entity_id = %self.entity_id(), "state not written: {e}");
+        }
+    }
+
+    pub fn set_unavailable(&self) {
+        self.write(STATE_UNAVAILABLE, Attributes::new());
+    }
+}
+
+/// The entities of one domain that one kind of trait object controls (`dyn Light`, …).
+/// Stored in [`Hass::extension`], so domains need no field in the kernel.
+pub struct EntityComponent<T: ?Sized> {
+    entities: RwLock<BTreeMap<EntityId, (Arc<T>, EntityHandle)>>,
+}
+
+impl<T: ?Sized> Default for EntityComponent<T> {
+    fn default() -> Self {
+        Self {
+            entities: RwLock::new(BTreeMap::new()),
+        }
+    }
+}
+
+impl<T: ?Sized> EntityComponent<T> {
+    pub fn insert(&self, handle: EntityHandle, entity: Arc<T>) {
+        self.entities
+            .write()
+            .insert(handle.entity_id().clone(), (entity, handle));
+    }
+
+    pub fn remove(&self, entity_id: &str) -> bool {
+        self.entities.write().remove(entity_id).is_some()
+    }
+
+    pub fn get(&self, entity_id: &str) -> Option<(Arc<T>, EntityHandle)> {
+        self.entities.read().get(entity_id).cloned()
+    }
+
+    pub fn len(&self) -> usize {
+        self.entities.read().len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The entities a service call targets: `entity_id: all`, or the listed ids that belong to
+    /// this component. Unknown ids are skipped, as HA does.
+    pub fn resolve(&self, data: &ServiceData) -> Vec<(Arc<T>, EntityHandle)> {
+        let ids = target_entity_ids(data);
+        let entities = self.entities.read();
+        if ids.iter().any(|i| i == "all") {
+            return entities.values().cloned().collect();
+        }
+        ids.iter()
+            .filter_map(|id| entities.get(id.as_str()).cloned())
+            .collect()
+    }
+}

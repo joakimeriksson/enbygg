@@ -1,0 +1,119 @@
+//! Home Assistant's WebSocket and REST APIs on top of the enbygg kernel, so the official HA
+//! frontend and Companion apps work unchanged (docs/design.md §5).
+
+pub mod auth;
+pub mod data;
+pub mod form;
+pub mod frontend;
+pub mod http;
+pub mod storage;
+pub mod template;
+pub mod ws;
+
+use std::future::Future;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use axum::Router;
+use enbygg_core::Hass;
+use serde_json::{Value, json};
+
+use crate::auth::Auth;
+use crate::data::{FrontendData, Lovelace};
+use crate::frontend::Frontend;
+use crate::storage::Store;
+
+/// The HA version enbygg is wire-compatible with. The frontend gates features on it.
+pub const HA_VERSION: &str = "2026.11.2";
+/// The `home-assistant-frontend` release bundled with [`HA_VERSION`].
+pub const FRONTEND_VERSION: &str = "20261028.6";
+
+/// Components the API layer provides, reported in `get_config`.
+const API_COMPONENTS: &[&str] = &[
+    "api",
+    "auth",
+    "config",
+    "frontend",
+    "http",
+    "lovelace",
+    "onboarding",
+    "websocket_api",
+];
+
+#[derive(Clone)]
+pub struct AppState {
+    pub hass: Hass,
+    pub auth: Arc<Auth>,
+    pub frontend: Option<Arc<Frontend>>,
+    pub data: Arc<FrontendData>,
+    pub lovelace: Arc<Lovelace>,
+    pub config_dir: PathBuf,
+}
+
+impl AppState {
+    pub fn new(hass: Hass, auth: Arc<Auth>, config_dir: &Path, frontend: Option<Frontend>) -> Self {
+        for c in API_COMPONENTS {
+            hass.mark_loaded(c);
+        }
+        let store = Store::new(config_dir);
+        Self {
+            hass,
+            auth,
+            frontend: frontend.map(Arc::new),
+            data: Arc::new(FrontendData::new(store.clone())),
+            lovelace: Arc::new(Lovelace::load(store)),
+            config_dir: config_dir.to_path_buf(),
+        }
+    }
+
+    /// `get_config` and `/api/config`.
+    pub fn config_json(&self) -> Value {
+        let c = self.hass.config();
+        let www = self.config_dir.join("www").display().to_string();
+        json!({
+            "allowlist_external_dirs": [www],
+            "allowlist_external_urls": [],
+            "components": self.hass.components(),
+            "config_dir": self.config_dir.display().to_string(),
+            "config_source": "storage",
+            "country": c.country,
+            "currency": c.currency,
+            "debug": false,
+            "elevation": c.elevation,
+            "external_url": c.external_url,
+            "internal_url": c.internal_url,
+            "language": c.language,
+            "latitude": c.latitude,
+            "location_name": c.location_name,
+            "logging": {"log_file_disabled_reason": null},
+            "longitude": c.longitude,
+            "radius": c.radius,
+            "recovery_mode": false,
+            "safe_mode": false,
+            "state": "RUNNING",
+            "time_zone": c.time_zone,
+            "unit_system": c.unit_system.to_json(),
+            "version": HA_VERSION,
+            "whitelist_external_dirs": [www],
+        })
+    }
+}
+
+pub fn router(state: AppState) -> Router {
+    let fe = state.frontend.clone();
+    http::routes().merge(frontend::routes(fe)).with_state(state)
+}
+
+/// Serve until `shutdown` resolves.
+pub async fn serve(
+    state: AppState,
+    addr: SocketAddr,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> std::io::Result<()> {
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+    tracing::info!("listening on http://{addr}");
+    axum::serve(listener, router(state))
+        .with_graceful_shutdown(shutdown)
+        .await
+}

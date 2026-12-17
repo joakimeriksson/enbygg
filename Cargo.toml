@@ -1,0 +1,45 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+rust-version = "1.85"
+
+[workspace.dependencies]
+enbygg-core = { path = "crates/enbygg-core" }
+enbygg-ha-api = { path = "crates/enbygg-ha-api" }
+enbygg-demo = { path = "crates/enbygg-demo" }
+
+async-trait = "0.1"
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "form", "tokio", "ws"] }
+base64 = "0.22"
+bcrypt = "0.17"
+getrandom = "0.3"
+minijinja = { version = "2", features = ["json"] }
+parking_lot = "0.12"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10"
+tokio = { version = "1", features = ["rt", "macros", "net", "sync", "time", "signal", "fs"] }
+toml = "0.8"
+tower-http = { version = "0.6", features = ["fs"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std", "ansi"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+# Becomes "deny" in M1 (docs/design.md §4).
+unwrap_used = "warn"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+# Unwind, not abort: a panicking service handler is caught and reported instead of killing the house.
+panic = "unwind"
+strip = true
