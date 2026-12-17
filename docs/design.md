@@ -166,7 +166,23 @@ state to HA's state string and attributes in one place, so every integration get
 ## 6. Integrations: three ways in
 
 1. **Native crates.** For common protocols, compiled in behind features: MQTT and Zigbee2MQTT,
-   ESPHome, Matter (via Matter Server), Hue. They implement the domain traits directly.
+   ESPHome, Matter (via Matter Server), Hue, IKEA DIRIGERA. They implement the domain traits
+   directly.
+
+   **IKEA DIRIGERA (`enbygg-dirigera`, done).** It uses the hub's local API, which is unofficial;
+   this follows the community libraries and has not yet been checked against a real hub. Behaviour:
+   - **Pairing:** PKCE plus a press of the hub's action button, either on start or with
+     `enbygg pair-dirigera HOST`.
+   - **TLS:** rustls with *ring*, so no C toolchain is needed. The hub's self-signed certificate is
+     pinned on first use, and a changed certificate is refused with a request to pair again.
+   - **Devices:** lights (on/off, brightness, colour temperature), plugs (plus power and energy),
+     motion, open/close, water-leak, environment and light sensors, and the battery level of
+     everything. Blinds and speakers are not supported yet.
+   - **Events:** live over the hub's WebSocket. Disconnects mark entities `unavailable`, and enbygg
+     reconnects with backoff.
+   - **Cost:** adds about 1.1 MB to the release binary.
+
+   It is tested against a mock hub that speaks the same API.
 2. **WASM plugins (M2)** for the long tail, and safe to install:
    - Runtime: [wasmi](https://github.com/wasmi-labs/wasmi), an interpreter, not wasmtime. Integration
      code mostly waits on I/O, so interpreter speed is fine. A much smaller binary is the point, and

@@ -62,6 +62,28 @@ password in the log (set `ENBYGG_ADMIN_PASSWORD` to choose it). Change it under 
 enbygg [--config DIR] [--frontend DIR] [--port N] [--safe-mode] [--verbose]
 ```
 
+## IKEA DIRIGERA
+
+```sh
+enbygg pair-dirigera 192.168.1.40   # then press the action button on the bottom of the hub
+```
+
+This saves a token in `config/.storage/enbygg.dirigera` and adds the hub to `enbygg.toml`:
+
+```toml
+[[dirigera]]
+host = "192.168.1.40"
+```
+
+You can also just add those two lines and start enbygg: it asks for the button press in the log.
+
+- **Devices:** lights, plugs, motion, door/window, water-leak, environment and light sensors appear
+  named as in the IKEA app, so rules can say `sofa lamp on`.
+- **Live updates:** changes arrive over the hub's event stream. Remotes and switches show their
+  battery level.
+- **Security:** the hub's certificate is pinned at pairing, and a different certificate is
+  refused.
+
 ## Layout
 
 | Crate | What it is |
@@ -70,6 +92,7 @@ enbygg [--config DIR] [--frontend DIR] [--port N] [--safe-mode] [--verbose]
 | `crates/enbygg-ha-api` | HA WebSocket and REST APIs, auth, frontend serving |
 | `crates/enbygg-rules` | Rules engine: Structured Text compiler, bytecode VM, IEC function blocks and tasks, runner |
 | `crates/enbygg-rules-dsl` | The `.rules` language, translated to Structured Text |
+| `crates/enbygg-dirigera` | IKEA DIRIGERA hub: pairing, pinned TLS, devices, live events |
 | `crates/enbygg-demo` | Demo lights, switch, sensors, person and `notify.phone`; the reference integration |
 | `crates/enbygg` | The binary |
 

@@ -2,6 +2,7 @@
 //!
 //! ```text
 //! enbygg [--config DIR] [--frontend DIR] [--port N] [--safe-mode] [--verbose]
+//! enbygg pair-dirigera HOST [--config DIR]
 //! ```
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -25,6 +26,14 @@ struct Config {
     http: HttpConfig,
     rules: RulesSection,
     demo: DemoConfig,
+    /// IKEA DIRIGERA hubs: `[[dirigera]]` sections with a `host`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    dirigera: Vec<HubSection>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+struct HubSection {
+    host: String,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -130,12 +139,19 @@ struct Args {
     port: Option<u16>,
     safe_mode: bool,
     verbose: bool,
+    command: Option<Command>,
+}
+
+#[derive(Debug, PartialEq)]
+enum Command {
+    PairDirigera(String),
 }
 
 const USAGE: &str = "\
 enbygg: a minimal Home Assistant core
 
 Usage: enbygg [options]
+       enbygg pair-dirigera HOST [--config DIR]   Pair an IKEA DIRIGERA hub and add it to enbygg.toml
 
 Options:
   --config DIR     Configuration directory (default: ./config)
@@ -156,6 +172,7 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Option<Args>, Stri
         port: None,
         safe_mode: false,
         verbose: false,
+        command: None,
     };
     while let Some(a) = it.next() {
         let mut value = |name: &str| it.next().ok_or(format!("{name} needs a value"));
@@ -179,6 +196,7 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Option<Args>, Stri
                 println!("{USAGE}");
                 return Ok(None);
             }
+            "pair-dirigera" => args.command = Some(Command::PairDirigera(value("pair-dirigera")?)),
             other => return Err(format!("unknown option: {other}\n\n{USAGE}")),
         }
     }
@@ -206,6 +224,45 @@ fn load_config(dir: &Path) -> Result<Config, String> {
     }
 }
 
+/// `enbygg pair-dirigera HOST`: pair now, save the credentials, add the hub to enbygg.toml.
+async fn pair_dirigera(args: &Args, host: &str) -> Result<(), String> {
+    #[cfg(feature = "dirigera")]
+    {
+        std::fs::create_dir_all(&args.config_dir)
+            .map_err(|e| format!("{}: {e}", args.config_dir.display()))?;
+        let config = load_config(&args.config_dir)?;
+        let store = enbygg_dirigera::Store::new(&args.config_dir.join(".storage"));
+        println!("Connecting to the DIRIGERA hub at {host}…");
+        let creds =
+            enbygg_dirigera::pair(host, "enbygg", std::time::Duration::from_secs(120), || {
+                println!(
+                    "Now press the action button on the bottom of the hub (waiting 2 minutes)."
+                );
+            })
+            .await
+            .map_err(|e| format!("pairing with {host}: {e}"))?;
+        store
+            .save(host, &creds)
+            .map_err(|e| format!("saving the credentials: {e}"))?;
+        if !config.dirigera.iter().any(|h| h.host == host) {
+            let path = args.config_dir.join(CONFIG_FILE);
+            let mut text = std::fs::read_to_string(&path).unwrap_or_default();
+            if !text.ends_with('\n') && !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(&format!("\n[[dirigera]]\nhost = \"{host}\"\n"));
+            std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+        }
+        println!("Paired. The hub's devices appear the next time enbygg starts.");
+        Ok(())
+    }
+    #[cfg(not(feature = "dirigera"))]
+    {
+        let _ = (args, host);
+        Err("this build of enbygg has no DIRIGERA support (feature `dirigera`)".into())
+    }
+}
+
 async fn run(args: Args) -> Result<(), String> {
     std::fs::create_dir_all(&args.config_dir)
         .map_err(|e| format!("{}: {e}", args.config_dir.display()))?;
@@ -219,6 +276,21 @@ async fn run(args: Args) -> Result<(), String> {
     } else if config.demo.enabled {
         #[cfg(feature = "demo")]
         enbygg_demo::setup(&hass).map_err(|e| format!("demo: {e}"))?;
+    }
+
+    if !args.safe_mode && !config.dirigera.is_empty() {
+        #[cfg(feature = "dirigera")]
+        enbygg_dirigera::setup(
+            &hass,
+            &config
+                .dirigera
+                .iter()
+                .map(|h| h.host.clone())
+                .collect::<Vec<_>>(),
+            config_dir.join(".storage"),
+        );
+        #[cfg(not(feature = "dirigera"))]
+        tracing::warn!("enbygg.toml lists DIRIGERA hubs, but this build has no DIRIGERA support");
     }
 
     if config.core.latitude == 0.0 && config.core.longitude == 0.0 {
@@ -296,7 +368,11 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match runtime.block_on(run(args)) {
+    let result = match args.command {
+        Some(Command::PairDirigera(ref host)) => runtime.block_on(pair_dirigera(&args, host)),
+        None => runtime.block_on(run(args)),
+    };
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             tracing::error!("{e}");
@@ -324,6 +400,30 @@ mod tests {
         assert!(args(&["--port", "x"]).is_err());
         assert!(args(&["--bogus"]).is_err());
         assert!(args(&["--config"]).is_err());
+        let a = args(&["pair-dirigera", "10.0.0.5", "--config", "c"])
+            .unwrap()
+            .unwrap();
+        assert_eq!(a.command, Some(Command::PairDirigera("10.0.0.5".into())));
+        assert!(args(&["pair-dirigera"]).is_err());
+    }
+
+    #[test]
+    fn dirigera_hubs_in_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = load_config(dir.path()).unwrap();
+        assert!(first.dirigera.is_empty());
+        let text = std::fs::read_to_string(dir.path().join(CONFIG_FILE)).unwrap();
+        assert!(
+            !text.contains("dirigera"),
+            "no empty section in the default file"
+        );
+        std::fs::write(
+            dir.path().join(CONFIG_FILE),
+            format!("{text}\n[[dirigera]]\nhost = \"192.168.1.40\"\n"),
+        )
+        .unwrap();
+        let c = load_config(dir.path()).unwrap();
+        assert_eq!(c.dirigera[0].host, "192.168.1.40");
     }
 
     #[test]

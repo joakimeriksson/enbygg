@@ -12,6 +12,7 @@ rust-version = "1.85"
 enbygg-core = { path = "crates/enbygg-core" }
 enbygg-ha-api = { path = "crates/enbygg-ha-api" }
 enbygg-demo = { path = "crates/enbygg-demo" }
+enbygg-dirigera = { path = "crates/enbygg-dirigera" }
 enbygg-rules = { path = "crates/enbygg-rules" }
 enbygg-rules-dsl = { path = "crates/enbygg-rules-dsl" }
 
