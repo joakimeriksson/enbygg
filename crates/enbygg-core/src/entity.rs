@@ -208,6 +208,20 @@ impl EntityHandle {
     pub fn set_unavailable(&self) {
         self.write(STATE_UNAVAILABLE, Attributes::new());
     }
+
+    /// The integration removed the entity for good (e.g. MQTT discovery deleted it): drop its
+    /// state and its registry entry. Domains also drop it from their component.
+    pub fn remove(&self) {
+        let id = self.entity_id().as_str();
+        let hass = self.hass();
+        hass.states().remove(id, Context::default());
+        if hass.entities().remove(id).is_some() {
+            hass.fire_registry(
+                crate::bus::EVENT_ENTITY_REGISTRY_UPDATED,
+                serde_json::json!({"action": "remove", "entity_id": id}),
+            );
+        }
+    }
 }
 
 /// The entities of one domain that one kind of trait object controls (`dyn Light`, …).

@@ -443,7 +443,10 @@ impl Runner {
                 } else {
                     ""
                 };
-                tracing::error!("rules: {name}, {e}{kept}");
+                // A retry after new entities appeared repeats unchanged errors: say them once.
+                if state.error.as_ref() != Some(&e) {
+                    tracing::error!("rules: {name}, {e}{kept}");
+                }
                 state.error = Some(e);
                 false
             }

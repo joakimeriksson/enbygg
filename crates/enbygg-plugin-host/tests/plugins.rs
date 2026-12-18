@@ -526,3 +526,209 @@ async fn dirigera_scenario(factory: Arc<dyn Factory>) {
     assert_eq!(other.requests.load(Ordering::SeqCst), 0);
     assert!(hass2.states().get("light.sofa_lamp").is_none());
 }
+
+// MQTT ----------------------------------------------------------------------------------------
+
+/// A stand-in for Zigbee2MQTT, speaking raw MQTT to the broker.
+struct FakeZ2m {
+    s: tokio::net::TcpStream,
+    d: enbygg_mqtt::Decoder,
+}
+
+impl FakeZ2m {
+    async fn connect(port: u16) -> FakeZ2m {
+        use enbygg_mqtt::{Connect, Packet, QoS};
+        let s = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        let mut z = FakeZ2m {
+            s,
+            d: enbygg_mqtt::Decoder::new(1 << 24),
+        };
+        z.send(Packet::Connect(Connect {
+            username: Some("zigbee2mqtt".into()),
+            password: Some(b"z2m-secret".to_vec()),
+            ..Connect::new("zigbee2mqtt")
+        }))
+        .await;
+        assert!(matches!(
+            z.recv().await,
+            Packet::ConnAck {
+                code: enbygg_mqtt::ConnectCode::Accepted,
+                ..
+            }
+        ));
+        z.send(Packet::Subscribe {
+            packet_id: 1,
+            filters: vec![("zigbee2mqtt/+/set".into(), QoS::AtMostOnce)],
+        })
+        .await;
+        assert!(matches!(z.recv().await, Packet::SubAck { .. }));
+        z
+    }
+
+    async fn send(&mut self, p: enbygg_mqtt::Packet) {
+        self.s.write_all(&p.to_bytes()).await.unwrap();
+    }
+
+    async fn recv(&mut self) -> enbygg_mqtt::Packet {
+        use tokio::io::AsyncReadExt;
+        let mut buf = [0u8; 4096];
+        loop {
+            if let Some(p) = self.d.next_packet().unwrap() {
+                return p;
+            }
+            let n = tokio::time::timeout(Duration::from_secs(5), self.s.read(&mut buf))
+                .await
+                .expect("nothing from the broker")
+                .unwrap();
+            assert!(n > 0, "the broker closed the connection");
+            self.d.push(&buf[..n]);
+        }
+    }
+
+    async fn publish(&mut self, topic: &str, payload: &str, retain: bool) {
+        let p = enbygg_mqtt::Publish::new(topic, payload.as_bytes().to_vec()).retain(retain);
+        self.send(enbygg_mqtt::Packet::Publish(p)).await;
+    }
+}
+
+async fn mqtt_scenario(factory: Arc<dyn Factory>) {
+    let broker = enbygg_mqtt_broker::Broker::start(enbygg_mqtt_broker::Config {
+        listen: "127.0.0.1:0".parse().unwrap(),
+        users: [
+            ("zigbee2mqtt".to_string(), "z2m-secret".to_string()),
+            ("enbygg".to_string(), "enbygg-secret".to_string()),
+        ]
+        .into(),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let port = broker.local_addr().port();
+
+    // Zigbee2MQTT was there first: its discovery configs are retained.
+    let mut z2m = FakeZ2m::connect(port).await;
+    let device = json!({"identifiers": ["zigbee2mqtt_0x0b57"], "name": "Kitchen bulb", "manufacturer": "IKEA", "model": "LED1836G9"});
+    let avail =
+        json!([{"topic": "zigbee2mqtt/bridge/state", "value_template": "{{ value_json.state }}"}]);
+    z2m.publish(
+        "homeassistant/light/0x0b57/light/config",
+        &json!({"availability": avail, "brightness": true, "brightness_scale": 254,
+                "command_topic": "zigbee2mqtt/Kitchen bulb/set", "device": device, "name": null,
+                "schema": "json", "state_topic": "zigbee2mqtt/Kitchen bulb",
+                "supported_color_modes": ["color_temp"], "min_mireds": 250, "max_mireds": 454,
+                "unique_id": "0x0b57_light_zigbee2mqtt"})
+        .to_string(),
+        true,
+    )
+    .await;
+    z2m.publish(
+        "homeassistant/sensor/0x0b57/power/config",
+        &json!({"availability": avail, "device": device, "device_class": "power",
+                "unit_of_measurement": "W", "state_class": "measurement",
+                "state_topic": "zigbee2mqtt/Kitchen bulb", "unique_id": "0x0b57_power_zigbee2mqtt",
+                "value_template": "{{ value_json.power }}"})
+        .to_string(),
+        true,
+    )
+    .await;
+    z2m.publish("zigbee2mqtt/bridge/state", r#"{"state":"online"}"#, true)
+        .await;
+    z2m.publish(
+        "zigbee2mqtt/Kitchen bulb",
+        r#"{"state":"OFF","brightness":10,"power":0.4}"#,
+        true,
+    )
+    .await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let hass = new_hass();
+    start(
+        &hass,
+        spec(
+            "mqtt",
+            factory,
+            json!({"port": port, "username": "enbygg", "password": "enbygg-secret"}),
+        ),
+        dir.path(),
+    );
+    until(&hass, "light.kitchen_bulb", "off").await;
+    until(&hass, "sensor.kitchen_bulb_power", "0.4").await;
+    let power = hass.states().get("sensor.kitchen_bulb_power").unwrap();
+    assert_eq!(power.attributes["unit_of_measurement"], json!("W"));
+    let entry = hass.entities().get("light.kitchen_bulb").unwrap();
+    let dev = hass
+        .devices()
+        .get(entry.device_id.as_deref().unwrap())
+        .unwrap();
+    assert_eq!(dev.manufacturer.as_deref(), Some("IKEA"));
+
+    // Turning it on from enbygg reaches Zigbee2MQTT as a JSON command.
+    let mut data = serde_json::Map::new();
+    data.insert("entity_id".into(), json!("light.kitchen_bulb"));
+    data.insert("brightness".into(), json!(128));
+    hass.call_service("light", "turn_on", data, Context::new(None), false)
+        .await
+        .unwrap();
+    let cmd = loop {
+        if let enbygg_mqtt::Packet::Publish(p) = z2m.recv().await {
+            break p;
+        }
+    };
+    assert_eq!(cmd.topic, "zigbee2mqtt/Kitchen bulb/set");
+    let body: Value = serde_json::from_slice(&cmd.payload).unwrap();
+    assert_eq!(body, json!({"state": "ON", "brightness": 127}));
+    z2m.publish(
+        "zigbee2mqtt/Kitchen bulb",
+        r#"{"state":"ON","brightness":127,"power":6.1}"#,
+        true,
+    )
+    .await;
+    until(&hass, "light.kitchen_bulb", "on").await;
+    let s = hass.states().get("light.kitchen_bulb").unwrap();
+    assert_eq!(s.attributes["brightness"], json!(128));
+
+    // The bridge stops: everything it serves is unavailable.
+    z2m.publish("zigbee2mqtt/bridge/state", r#"{"state":"offline"}"#, true)
+        .await;
+    until(&hass, "sensor.kitchen_bulb_power", "unavailable").await;
+    z2m.publish("zigbee2mqtt/bridge/state", r#"{"state":"online"}"#, true)
+        .await;
+    until(&hass, "sensor.kitchen_bulb_power", "6.1").await;
+
+    // The bulb is removed from Zigbee2MQTT: the light goes, the power sensor stays.
+    z2m.publish("homeassistant/light/0x0b57/light/config", "", true)
+        .await;
+    for _ in 0..500 {
+        if hass.states().get("light.kitchen_bulb").is_none() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(hass.states().get("light.kitchen_bulb").is_none());
+    assert!(hass.entities().get("light.kitchen_bulb").is_none());
+    assert!(hass.states().get("sensor.kitchen_bulb_power").is_some());
+}
+
+#[tokio::test]
+async fn mqtt_native_discovers_zigbee2mqtt_devices() {
+    mqtt_scenario(native::<enbygg_plugin_mqtt::Mqtt>()).await;
+}
+
+#[cfg(feature = "wasm")]
+#[tokio::test]
+async fn mqtt_wasm_discovers_zigbee2mqtt_devices() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/wasm32-unknown-unknown/wasm/enbygg_plugin_mqtt.wasm");
+    let Ok(bytes) = std::fs::read(&path) else {
+        eprintln!(
+            "SKIPPED: {} not built (scripts/build-plugins.sh)",
+            path.display()
+        );
+        return;
+    };
+    let wasm = enbygg_plugin_host::Wasm::load(&bytes).unwrap();
+    assert_eq!(wasm.manifest().id, "mqtt");
+    mqtt_scenario(Arc::new(wasm)).await;
+}

@@ -1,0 +1,23 @@
+[package]
+name = "enbygg-plugin-mqtt"
+description = "enbygg plugin: MQTT devices that announce themselves with Home Assistant discovery (Zigbee2MQTT, ESPHome, Tasmota, Shelly, …)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+enbygg-mqtt.workspace = true
+enbygg-plugin.workspace = true
+minijinja = { workspace = true, features = ["loader"] }
+serde_json.workspace = true
+
+# Like the SDK: the WebAssembly export glue needs `unsafe`, so "deny" rather than "forbid".
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+unwrap_used = "warn"

@@ -211,8 +211,10 @@ dependencies = [
  "enbygg-core",
  "enbygg-demo",
  "enbygg-ha-api",
+ "enbygg-mqtt-broker",
  "enbygg-plugin-dirigera",
  "enbygg-plugin-host",
+ "enbygg-plugin-mqtt",
  "enbygg-plugin-p1",
  "enbygg-rules",
  "enbygg-rules-dsl",
@@ -270,6 +272,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "enbygg-mqtt"
+version = "0.1.0"
+
+[[package]]
+name = "enbygg-mqtt-broker"
+version = "0.1.0"
+dependencies = [
+ "enbygg-mqtt",
+ "parking_lot",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "enbygg-plugin"
 version = "0.1.0"
 dependencies = [
@@ -296,8 +314,11 @@ dependencies = [
  "axum",
  "bytes",
  "enbygg-core",
+ "enbygg-mqtt",
+ "enbygg-mqtt-broker",
  "enbygg-plugin",
  "enbygg-plugin-dirigera",
+ "enbygg-plugin-mqtt",
  "enbygg-plugin-p1",
  "futures-util",
  "getrandom 0.3.4",
@@ -315,6 +336,16 @@ dependencies = [
  "tokio-tungstenite",
  "tracing",
  "wasmi",
+]
+
+[[package]]
+name = "enbygg-plugin-mqtt"
+version = "0.1.0"
+dependencies = [
+ "enbygg-mqtt",
+ "enbygg-plugin",
+ "minijinja",
+ "serde_json",
 ]
 
 [[package]]

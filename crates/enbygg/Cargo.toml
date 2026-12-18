@@ -7,11 +7,13 @@ license.workspace = true
 rust-version.workspace = true
 
 [features]
-default = ["demo", "dirigera", "p1", "wasm"]
+default = ["demo", "dirigera", "mqtt", "p1", "wasm"]
 demo = ["dep:enbygg-demo"]
 # Built-in plugins.
 dirigera = ["dep:enbygg-plugin-dirigera"]
 p1 = ["dep:enbygg-plugin-p1"]
+# MQTT devices (HA discovery) and the built-in broker.
+mqtt = ["dep:enbygg-plugin-mqtt", "dep:enbygg-mqtt-broker"]
 # Running `.wasm` plugins (wasmi).
 wasm = ["enbygg-plugin-host/wasm"]
 
@@ -24,6 +26,8 @@ enbygg-demo = { workspace = true, optional = true }
 enbygg-plugin-host = { workspace = true, default-features = false }
 enbygg-plugin-dirigera = { workspace = true, optional = true }
 enbygg-plugin-p1 = { workspace = true, optional = true }
+enbygg-plugin-mqtt = { workspace = true, optional = true }
+enbygg-mqtt-broker = { workspace = true, optional = true }
 serde_json.workspace = true
 serde.workspace = true
 tokio.workspace = true

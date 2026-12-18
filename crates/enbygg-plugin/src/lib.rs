@@ -57,7 +57,8 @@ pub struct Manifest {
     #[serde(default)]
     pub description: String,
     /// Where the plugin may connect, as `host:port` patterns. `{key}` is replaced by that key of
-    /// the instance's config, and `*` matches anything: `"{host}:8443"`, `"{host}:{port}"`.
+    /// the instance's config (`{key=default}` when it may be left out), and `*` matches
+    /// anything: `"{host}:8443"`, `"{host}:{port=1883}"`.
     #[serde(default)]
     pub network: Vec<String>,
     /// Entity domains it may create (`light`, `sensor`, …). Empty means none.
@@ -322,6 +323,11 @@ pub enum Action {
     Unavailable {
         entity: Option<String>,
     },
+    /// Remove an entity for good: its state and its registry entry go too. (To change an
+    /// entity's kind, remove it and add it again.)
+    RemoveEntity {
+        entity: String,
+    },
     Connect {
         conn: u32,
         host: String,
@@ -449,6 +455,13 @@ impl Ctx {
     pub fn unavailable(&mut self, entity: &str) {
         self.push(Action::Unavailable {
             entity: Some(entity.into()),
+        });
+    }
+
+    /// Remove an entity for good (the device was deleted), with its saved settings.
+    pub fn remove_entity(&mut self, entity: &str) {
+        self.push(Action::RemoveEntity {
+            entity: entity.into(),
         });
     }
 

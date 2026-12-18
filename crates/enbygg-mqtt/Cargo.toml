@@ -1,0 +1,12 @@
+[package]
+name = "enbygg-mqtt"
+description = "MQTT 3.1.1 packets and topic matching, without I/O: shared by enbygg's broker and its MQTT plugin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

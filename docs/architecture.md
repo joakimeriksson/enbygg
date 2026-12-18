@@ -80,7 +80,7 @@ itself used about 200 to 320 MiB in the other projects' tests.
 | `enbygg-plugin` | Plugin SDK: events in, requests out, no I/O of its own | done |
 | `enbygg-plugin-host` | Runs plugins natively or in WebAssembly, does their networking | done |
 | `plugins/p1`, `plugins/dirigera` | Example plugins: P1/HAN meter over TCP, IKEA DIRIGERA hub | done |
-| `enbygg-mqtt` | MQTT with HA discovery: Zigbee2MQTT, Tasmota, ESPHome over MQTT | planned |
+| `plugins/mqtt`, `enbygg-mqtt`, `enbygg-mqtt-broker` | MQTT devices through HA discovery, and a built-in broker | done |
 | `enbygg-recorder` | History: SQLite on a Pi, a ring buffer on tiny boards | planned |
 
 Figures are from the M1 build of December 2026.

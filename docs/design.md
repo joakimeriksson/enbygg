@@ -88,7 +88,7 @@ Python integrations in-process.
 | `enbygg` | The binary: config, CLI, wiring | M0 |
 | `enbygg-rules`, `enbygg-rules-dsl` | Rules engine with IEC 61131-3 Structured Text, and the rules DSL (§7) | M1 (done) |
 | `enbygg-rules-ha` | HA `automations.yaml` import (§7) | M2 |
-| `enbygg-mqtt` | MQTT discovery, Zigbee2MQTT | M1 |
+| `plugins/mqtt`, `enbygg-mqtt`, `enbygg-mqtt-broker` | MQTT discovery (Zigbee2MQTT, ESPHome, Tasmota, …) as a plugin, the protocol without I/O, and a built-in broker | M1 (done) |
 | `enbygg-plugin` | Plugin SDK: events, actions, typed entities, test harness, WebAssembly export (§6) | done |
 | `enbygg-plugin-host` | Runs plugins natively or in wasmi; manifest-checked network, pinned TLS, supervision (§6) | done |
 | `plugins/p1`, `plugins/dirigera` | Example plugins: P1/HAN meters, IKEA DIRIGERA (§6) | done |
@@ -531,7 +531,7 @@ Pick wasmi unless it misses the tiny budget by more than 2 MiB or its call overh
 | | Scope | Done when |
 |---|---|---|
 | **M0** | Kernel, HA API, auth, demo integration | The official frontend logs in, shows demo entities and toggles them; unit tests pass |
-| **M1** | Persistence of registries (done), rules engine with Structured Text and the rules DSL (done), live monitoring, MQTT discovery and Zigbee2MQTT, differential test harness | A real Zigbee2MQTT home runs on a Pi with DSL rules; replay tests in CI |
+| **M1** | Persistence of registries (done), rules engine with Structured Text and the rules DSL (done), live monitoring, MQTT discovery and Zigbee2MQTT (done: plugin and built-in broker), differential test harness | A real Zigbee2MQTT home runs on a Pi with DSL rules; replay tests in CI |
 | **M2** | HA YAML import, UI rule builder and online-monitoring view; plugin SDK, WASM plugin host (wasmi) and capability manifest (done), process plugins | An unmodified ST program and an imported HA automation run; a sandboxed WASM integration controls a real device |
 | **M3** | ESPHome, Matter, recorder and history, HA import, plain-English rules | Daily driver for a typical home |
 

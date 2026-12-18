@@ -294,6 +294,13 @@ pub fn add<L: Light>(
     Ok(light)
 }
 
+/// Forget an entity added with [`add`] (its state and registry entry go with
+/// [`EntityHandle::remove`]).
+pub fn remove(hass: &Hass, entity_id: &str) -> bool {
+    hass.extension::<Features>().0.lock().remove(entity_id);
+    hass.extension::<Component>().remove(entity_id)
+}
+
 /// Register the light services (once).
 pub fn setup(hass: &Hass) {
     if hass.is_loaded(DOMAIN) {

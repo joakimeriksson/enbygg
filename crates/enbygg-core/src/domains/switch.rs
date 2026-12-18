@@ -57,6 +57,12 @@ pub fn add<S: Switch>(
     Ok(switch)
 }
 
+/// Forget an entity added with [`add`] (its state and registry entry go with
+/// [`EntityHandle::remove`]).
+pub fn remove(hass: &Hass, entity_id: &str) -> bool {
+    hass.extension::<Component>().remove(entity_id)
+}
+
 pub fn setup(hass: &Hass) {
     if hass.is_loaded(DOMAIN) {
         return;

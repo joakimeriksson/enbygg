@@ -302,7 +302,7 @@ fn helpful_errors() {
             "when hallway lite turns on\n  notify \"x\"\n",
             "did you mean `hallway light`",
         ),
-        ("when living room turns on\n  notify \"x\"\n", "could be"),
+        ("when living room changes\n  notify \"x\"\n", "could be"),
         ("while front door opens\n  hallway light on\n", "use `when`"),
         ("when front door opens\n", "does nothing"),
         (
@@ -352,4 +352,64 @@ fn areas_name_things() {
     let st = translate("while motion in attic\n  attic light on\n", &w).unwrap();
     assert!(st.contains("{entity 'light.tradfri_bulb_3'"), "{st}");
     assert!(st.contains("{entity 'binary_sensor.stairs'}"), "{st}");
+}
+
+/// Zigbee2MQTT names every entity of a device after the device: "Hallway motion Occupancy",
+/// "Hallway motion Battery", … What the rule says about it picks the right one.
+#[test]
+fn what_a_condition_needs_settles_a_shared_name() {
+    let mut w = world();
+    w.entities
+        .retain(|e| e.entity_id != "binary_sensor.hallway_motion");
+    let mut add = |id: &str, name: &str, class: &str, state: &str| {
+        w.entities.push(WorldEntity {
+            entity_id: id.into(),
+            name: Some(name.into()),
+            device_class: Some(class.into()),
+            state: state.into(),
+            area: None,
+        })
+    };
+    add(
+        "binary_sensor.hall_motion_occupancy",
+        "Hall motion Occupancy",
+        "motion",
+        "off",
+    );
+    add(
+        "sensor.hall_motion_battery",
+        "Hall motion Battery",
+        "battery",
+        "87",
+    );
+    add(
+        "sensor.hall_motion_illuminance",
+        "Hall motion Illuminance",
+        "illuminance",
+        "40",
+    );
+    add("switch.kettle_plug", "Kettle plug", "outlet", "off");
+    add(
+        "sensor.kettle_plug_power",
+        "Kettle plug Power",
+        "power",
+        "0",
+    );
+
+    let st = translate("while hall motion is on\n  hallway on\n", &w).unwrap();
+    assert!(
+        st.contains("{entity 'binary_sensor.hall_motion_occupancy'}"),
+        "{st}"
+    );
+    let st = translate(
+        "when kettle plug goes above 1000\n  notify phone \"boiling\"\n",
+        &w,
+    )
+    .unwrap();
+    assert!(st.contains("{entity 'sensor.kettle_plug_power'}"), "{st}");
+    let st = translate("when kettle plug turns on\n  hallway on\n", &w).unwrap();
+    assert!(st.contains("{entity 'switch.kettle_plug'}"), "{st}");
+    // Still ambiguous between two numbers: say so.
+    let e = translate("when hall motion goes above 50\n  hallway on\n", &w).unwrap_err();
+    assert!(e.message.contains("could be"), "{}", e.message);
 }

@@ -8,7 +8,8 @@ Status: **M0 done, M1 in progress.** The kernel, HA API, auth, a demo integratio
 engine and plugins (built in or WebAssembly) work: the official HA frontend logs in, shows the
 entities by area and toggles them, and rules run as `automation.*` entities. Entities, devices and
 areas, and the names and rooms you give them, are kept across restarts in HA's own `.storage`
-format. See [docs/design.md](docs/design.md)
+format. MQTT devices (Zigbee2MQTT, ESPHome, Tasmota, Shelly, …) appear through HA discovery, and
+enbygg can be their broker. See [docs/design.md](docs/design.md)
 for the design, comparison with other projects and the roadmap, and
 [docs/architecture.md](docs/architecture.md) for a tour of the server.
 
@@ -146,11 +147,51 @@ the plugin and says which file to delete to pair afresh.
 
 The older `[[dirigera]] host = "…"` form still works.
 
+### MQTT devices: Zigbee2MQTT, ESPHome, Tasmota, Shelly, …
+
+Devices that announce themselves with Home Assistant's MQTT discovery show up on their own, with
+their device, name, units and availability. Turn on enbygg's built-in broker and point the
+devices at this machine; no separate Mosquitto needed:
+
+```toml
+[mqtt]
+broker = true          # listens on port 1883
+[mqtt.users]           # optional, but without logins anyone on the network may connect
+zigbee2mqtt = "pick-a-password"
+```
+
+In Zigbee2MQTT's `configuration.yaml`, set `mqtt.server: mqtt://<enbygg's address>:1883` with that
+user and password, and `homeassistant.enabled: true`. Retained messages (discovery configs) are
+kept in `.storage/mqtt.retained`, so devices are back at once after a restart.
+
+Already have a broker? Use it instead:
+
+```toml
+[[plugin]]
+use = "mqtt"
+host = "192.168.1.10"  # default 127.0.0.1
+port = 1883
+username = "enbygg"
+password = "…"
+# discovery_prefix = "homeassistant"
+```
+
+- **Supported:** sensor, binary sensor (with `off_delay`), switch, and light (`json` and basic
+  schemas: brightness and colour temperature), both discovery forms (per entity and per device
+  with `components`), HA's key abbreviations and `~` base topics, value templates, availability
+  in all three modes, and the birth/will messages on `homeassistant/status`.
+- **Not yet:** cover, climate, fan, lock, select, number, button and the other platforms. They
+  are skipped and listed in the log ("select entities are not supported yet"), and colour lights
+  are offered with brightness and colour temperature only.
+- Tested against a fake Zigbee2MQTT
+  (`cargo run -p enbygg-mqtt-broker --example fake_zigbee2mqtt -- 127.0.0.1:1883 user pass`) and
+  recorded-style payloads from Zigbee2MQTT, Tasmota and ESPHome, not yet against real hardware.
+
 ### Building the WebAssembly versions
 
 ```sh
 rustup target add wasm32-unknown-unknown   # once
-scripts/build-plugins.sh                    # dist/plugins/p1.wasm, dist/plugins/dirigera.wasm
+scripts/build-plugins.sh                    # dist/plugins/{p1,dirigera,mqtt}.wasm
 ```
 
 ## Layout
@@ -165,6 +206,9 @@ scripts/build-plugins.sh                    # dist/plugins/p1.wasm, dist/plugins
 | `crates/enbygg-plugin-host` | Runs plugins natively or in wasmi; network with manifest checks and pinned TLS; supervision |
 | `plugins/p1` | P1/HAN electricity meters (DSMR telegrams over TCP) |
 | `plugins/dirigera` | IKEA DIRIGERA hub: pairing, devices, live events |
+| `plugins/mqtt` | MQTT devices through HA discovery |
+| `crates/enbygg-mqtt` | MQTT 3.1.1 packets and topic filters, no I/O (shared by broker and plugin) |
+| `crates/enbygg-mqtt-broker` | The built-in MQTT broker |
 | `crates/enbygg-demo` | Demo lights, switch, sensors, person and `notify.phone`; the reference integration |
 | `crates/enbygg` | The binary |
 

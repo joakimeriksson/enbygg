@@ -1249,6 +1249,33 @@ enum Want {
     /// Things that turn on and off.
     Switchable,
     Motion,
+    /// Preferred, not required: something with an on/off state ("hallway motion is on"
+    /// means the motion sensor, not its battery level).
+    OnOff,
+    /// Preferred, not required: something with a number ("… goes above 1000").
+    Numeric,
+}
+
+impl Want {
+    fn admits(self, domain: &str, device_class: Option<&str>) -> bool {
+        match self {
+            Want::Any => true,
+            Want::Switchable => SWITCHABLE.contains(&domain),
+            Want::Motion => {
+                domain == "binary_sensor"
+                    && matches!(device_class, Some("motion" | "occupancy" | "presence"))
+            }
+            Want::OnOff => domain == "binary_sensor" || SWITCHABLE.contains(&domain),
+            Want::Numeric => {
+                matches!(domain, "sensor" | "number" | "input_number" | "counter")
+            }
+        }
+    }
+
+    /// A preference falls back to anything when nothing of the preferred kind matches.
+    fn is_preference(self) -> bool {
+        matches!(self, Want::OnOff | Want::Numeric)
+    }
 }
 
 const SWITCHABLE: &[&str] = &[
@@ -1286,21 +1313,26 @@ fn resolve<'w>(world: &'w World, p: &Phrase, want: Want) -> Result<&'w WorldEnti
         .flat_map(|w| words_of(w))
         .filter(|w| !STOPWORDS.contains(&w.as_str()))
         .collect();
+    let mut best = candidates(world, &wanted, want);
+    if best.is_empty() && want.is_preference() {
+        best = candidates(world, &wanted, Want::Any);
+    }
+    best.sort_by_key(|(score, e)| (*score, e.entity_id.clone()));
+    pick(world, p, &text, want, &best)
+}
+
+/// Entities whose name, domain, device class or area explain every wanted word, scored by
+/// how many of their own name words are left unexplained (fewer = more specific).
+fn candidates<'w>(
+    world: &'w World,
+    wanted: &[String],
+    want: Want,
+) -> Vec<(usize, &'w WorldEntity)> {
     let mut best: Vec<(usize, &WorldEntity)> = Vec::new();
     for e in &world.entities {
         let domain = e.domain();
-        match want {
-            Want::Switchable if !SWITCHABLE.contains(&domain) => continue,
-            Want::Motion
-                if !(domain == "binary_sensor"
-                    && matches!(
-                        e.device_class.as_deref(),
-                        Some("motion" | "occupancy" | "presence")
-                    )) =>
-            {
-                continue;
-            }
-            _ => {}
+        if !want.admits(domain, e.device_class.as_deref()) {
+            continue;
         }
         let mut name_words = words_of(e.name.as_deref().unwrap_or_default());
         let object = e
@@ -1331,8 +1363,17 @@ fn resolve<'w>(world: &'w World, p: &Phrase, want: Want) -> Result<&'w WorldEnti
         let unexplained = name_words.iter().filter(|x| !wanted.contains(x)).count();
         best.push((unexplained, e));
     }
-    best.sort_by_key(|(score, e)| (*score, e.entity_id.clone()));
-    match best.as_slice() {
+    best
+}
+
+fn pick<'w>(
+    world: &'w World,
+    p: &Phrase,
+    text: &str,
+    want: Want,
+    best: &[(usize, &'w WorldEntity)],
+) -> Result<&'w WorldEntity, SourceError> {
+    match best {
         [] => {
             // Candidates: each name, and each name with its domain's words ("hallway light").
             let mut names: Vec<String> = Vec::new();
@@ -1349,11 +1390,11 @@ fn resolve<'w>(world: &'w World, p: &Phrase, want: Want) -> Result<&'w WorldEnti
                 }
                 names.push(name);
             }
-            let hint = enbygg_rules::compile::suggest(&text, names.iter().map(String::as_str));
+            let hint = enbygg_rules::compile::suggest(text, names.iter().map(String::as_str));
             let kind = match want {
                 Want::Switchable => "nothing that can be switched",
                 Want::Motion => "no motion sensor",
-                Want::Any => "nothing",
+                Want::Any | Want::OnOff | Want::Numeric => "nothing",
             };
             err(p.line, format!("{kind} matches `{text}`{hint}"))
         }
@@ -1364,7 +1405,7 @@ fn resolve<'w>(world: &'w World, p: &Phrase, want: Want) -> Result<&'w WorldEnti
                 .map(|(_, e)| e.entity_id.as_str())
                 .collect();
             if ties.is_empty() {
-                Ok(e)
+                Ok(*e)
             } else {
                 err(
                     p.line,
@@ -1490,6 +1531,14 @@ impl Ctx<'_> {
         Ok(self.g.bool_input("sun.sun", Some("above_horizon")))
     }
 
+    /// "is on", "opens": prefer things with an on/off state.
+    fn want_for(test: &StateTest) -> Want {
+        match test {
+            StateTest::On | StateTest::Off => Want::OnOff,
+            StateTest::Is(_) | StateTest::IsNot(_) => Want::Any,
+        }
+    }
+
     fn state_expr(&mut self, e: &WorldEntity, test: &StateTest) -> String {
         match test {
             StateTest::On => self.g.bool_input(&e.entity_id, None),
@@ -1551,21 +1600,21 @@ impl Ctx<'_> {
     fn atom(&mut self, a: &Atom, line: u32) -> Result<String, SourceError> {
         Ok(match a {
             Atom::State(p, test) => {
-                let e = resolve(self.world, p, Want::Any)?.clone();
+                let e = resolve(self.world, p, Self::want_for(test))?.clone();
                 self.state_expr(&e, test)
             }
             Atom::Cmp(p, op, n) => {
-                let e = resolve(self.world, p, Want::Any)?.clone();
+                let e = resolve(self.world, p, Want::Numeric)?.clone();
                 let v = self.g.num_input(&e.entity_id);
                 format!("({v} {} {})", Self::cmp(*op), st_real(*n))
             }
             Atom::Becomes(p, test) => {
-                let e = resolve(self.world, p, Want::Any)?.clone();
+                let e = resolve(self.world, p, Self::want_for(test))?.clone();
                 let level = self.state_expr(&e, test);
                 self.g.rising(&level)
             }
             Atom::Crosses(p, op, n) => {
-                let e = resolve(self.world, p, Want::Any)?.clone();
+                let e = resolve(self.world, p, Want::Numeric)?.clone();
                 let v = self.g.num_input(&e.entity_id);
                 self.g
                     .rising(&format!("{v} {} {}", Self::cmp(*op), st_real(*n)))

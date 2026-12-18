@@ -261,6 +261,7 @@ impl Runner {
                     e.entity().set_unavailable();
                 }
             }
+            Action::RemoveEntity { entity } => self.remove_entity(&entity),
             Action::Unavailable { entity: None } => {
                 for e in self.entities.values() {
                     e.entity().set_unavailable();
@@ -627,6 +628,24 @@ impl Runner {
         }
     }
 
+    fn remove_entity(&mut self, key: &str) {
+        let Some(ent) = self.entities.remove(key) else {
+            return;
+        };
+        let id = ent.entity().entity_id().to_string();
+        match &ent {
+            Ent::Light(_) => {
+                light::remove(&self.hass, &id);
+            }
+            Ent::Switch(_) => {
+                switch::remove(&self.hass, &id);
+            }
+            Ent::Binary(_) | Ent::Sensor(_) => {}
+        }
+        ent.entity().remove();
+        tracing::info!("{}: removed {id}", self.instance);
+    }
+
     fn update(&mut self, key: &str, state: EntityState) {
         let Some(ent) = self.entities.get(key) else {
             self.warn_once(
@@ -749,10 +768,17 @@ pub(crate) fn allowed(manifest: &Manifest, config: &Json) -> Vec<(String, String
             let Some(close) = rest[open..].find('}') else {
                 continue 'patterns;
             };
-            let key = &rest[open + 1..open + close];
+            // `{key}` or `{key=default}`.
+            let (key, default) = match rest[open + 1..open + close].split_once('=') {
+                Some((k, d)) => (k, Some(d)),
+                None => (&rest[open + 1..open + close], None),
+            };
             match enbygg_plugin::config_str(config, key) {
                 Some(v) => filled.push_str(&v),
-                None => continue 'patterns,
+                None => match default {
+                    Some(d) => filled.push_str(d),
+                    None => continue 'patterns,
+                },
             }
             rest = &rest[open + close + 1..];
         }
@@ -835,5 +861,14 @@ mod tests {
         );
         let a = allowed(&m, &json!({"host": "hub", "port": 9000}));
         assert_eq!(a[0], ("hub".into(), "9000".into()));
+        let m = Manifest::new("x", "X", "1").network("{host=127.0.0.1}:{port=1883}");
+        assert_eq!(
+            allowed(&m, &json!({})),
+            [("127.0.0.1".into(), "1883".into())]
+        );
+        assert_eq!(
+            allowed(&m, &json!({"host": "broker.lan"})),
+            [("broker.lan".into(), "1883".into())]
+        );
     }
 }

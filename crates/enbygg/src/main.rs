@@ -26,6 +26,7 @@ struct Config {
     http: HttpConfig,
     rules: RulesSection,
     demo: DemoConfig,
+    mqtt: MqttSection,
     /// Plugin instances: `[[plugin]]` sections with `use = "p1"` (built in) or
     /// `wasm = "plugins/x.wasm"`, plus the plugin's own settings.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -33,6 +34,31 @@ struct Config {
     /// Older form of `[[plugin]] use = "dirigera"`; still read.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     dirigera: Vec<HubSection>,
+}
+
+/// `[mqtt]`: enbygg's own MQTT broker. With it on, Zigbee2MQTT, Tasmota, ESPHome and Shelly
+/// devices connect straight to enbygg, and the devices they announce appear on their own.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(default)]
+struct MqttSection {
+    broker: bool,
+    bind: IpAddr,
+    port: u16,
+    /// Logins devices use (`zigbee2mqtt = "a-password"`). Without any, anyone on the network
+    /// may connect.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    users: std::collections::BTreeMap<String, String>,
+}
+
+impl Default for MqttSection {
+    fn default() -> Self {
+        Self {
+            broker: false,
+            bind: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            port: 1883,
+            users: Default::default(),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -48,6 +74,8 @@ fn builtin_plugins() -> Vec<Arc<dyn enbygg_plugin_host::Factory>> {
     out.push(enbygg_plugin_host::native::<enbygg_plugin_p1::P1>());
     #[cfg(feature = "dirigera")]
     out.push(enbygg_plugin_host::native::<enbygg_plugin_dirigera::Dirigera>());
+    #[cfg(feature = "mqtt")]
+    out.push(enbygg_plugin_host::native::<enbygg_plugin_mqtt::Mqtt>());
     out
 }
 
@@ -193,10 +221,10 @@ fn start_rules(hass: &Hass, config_dir: &Path, section: &RulesSection, demo: boo
             let text = if demo {
                 (*text).to_string()
             } else {
+                let prefix = if name.ends_with(".st") { "// " } else { "# " };
                 let mut out =
-                    String::from("# Example (commented out: it uses the demo's entities).\n");
+                    format!("{prefix}Example (commented out: it uses the demo's entities).\n");
                 for line in text.lines() {
-                    let prefix = if name.ends_with(".st") { "// " } else { "# " };
                     out.push_str(prefix);
                     out.push_str(line);
                     out.push('\n');
@@ -360,10 +388,28 @@ async fn run(args: Args) -> Result<(), String> {
         enbygg_demo::setup(&hass).map_err(|e| format!("demo: {e}"))?;
     }
 
+    #[cfg(feature = "mqtt")]
+    let broker = if config.mqtt.broker && !args.safe_mode {
+        Some(start_broker(&config.mqtt, &config_dir).await?)
+    } else {
+        None
+    };
+
     if !args.safe_mode {
-        let (specs, errors) = plugin_instances(&config, &config_dir);
+        let (mut specs, errors) = plugin_instances(&config, &config_dir);
         for e in errors {
             tracing::error!("enbygg.toml: {e}");
+        }
+        #[cfg(feature = "mqtt")]
+        if let Some((_, client)) = &broker
+            && !specs.iter().any(|s| s.factory.manifest().id == "mqtt")
+        {
+            // The broker's own devices appear without a [[plugin]] section.
+            specs.push(enbygg_plugin_host::InstanceSpec {
+                id: "mqtt".into(),
+                factory: enbygg_plugin_host::native::<enbygg_plugin_mqtt::Mqtt>(),
+                config: client.clone(),
+            });
         }
         for spec in specs {
             enbygg_plugin_host::start(&hass, spec, &config_dir.join(".storage"));
@@ -413,7 +459,42 @@ async fn run(args: Args) -> Result<(), String> {
         .await
         .map_err(|e| format!("HTTP server on {addr}: {e}"));
     hass.flush();
+    #[cfg(feature = "mqtt")]
+    if let Some((b, _)) = &broker {
+        b.flush();
+    }
     served
+}
+
+/// Start the built-in broker. Returns it and the config for enbygg's own MQTT client.
+#[cfg(feature = "mqtt")]
+async fn start_broker(
+    section: &MqttSection,
+    config_dir: &Path,
+) -> Result<(enbygg_mqtt_broker::Broker, serde_json::Value), String> {
+    let listen = SocketAddr::new(section.bind, section.port);
+    let broker = enbygg_mqtt_broker::Broker::start(enbygg_mqtt_broker::Config {
+        listen,
+        users: section.users.clone(),
+        retained_file: Some(config_dir.join(".storage").join("mqtt.retained")),
+        ..Default::default()
+    })
+    .await
+    .map_err(|e| format!("MQTT broker on {listen}: {e}"))?;
+    let mut client = serde_json::json!({"host": "127.0.0.1", "port": broker.local_addr().port()});
+    if section.users.is_empty() {
+        tracing::warn!(
+            "MQTT broker on {listen} accepts anyone on the network; add logins under [mqtt.users] in enbygg.toml"
+        );
+    } else {
+        // A login of its own for enbygg's client, new each start.
+        let password = enbygg_core::ids::random_hex(16);
+        broker.add_user("enbygg", &password);
+        client["username"] = "enbygg".into();
+        client["password"] = password.into();
+    }
+    tracing::info!("MQTT broker listening on {listen}");
+    Ok((broker, client))
 }
 
 /// Ctrl-C, or SIGTERM from systemd or Docker.

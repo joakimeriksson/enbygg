@@ -69,6 +69,10 @@ impl<P: Plugin> Harness<P> {
             Action::Unavailable { entity: Some(e) } => {
                 self.states.insert(e.clone(), None);
             }
+            Action::RemoveEntity { entity } => {
+                self.entities.remove(entity);
+                self.states.remove(entity);
+            }
             Action::Unavailable { entity: None } => {
                 for s in self.states.values_mut() {
                     *s = None;
