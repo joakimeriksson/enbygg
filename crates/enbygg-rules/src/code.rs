@@ -286,6 +286,9 @@ pub enum BindKind {
     State,
     /// An attribute's value.
     Attribute(String),
+    /// BOOL: whether the entity exists with a real value (not `unavailable` or `unknown`).
+    /// Read only.
+    Known,
 }
 
 #[derive(Clone, Debug)]

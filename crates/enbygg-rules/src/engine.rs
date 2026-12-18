@@ -819,6 +819,11 @@ const TRUTHY: &[&str] = &[
 /// Read an input binding from the entity's state. `None` keeps the variable's last value
 /// (entity missing, unavailable or not convertible).
 fn read_binding(b: &Binding, e: Option<&EntityValue>) -> Option<Value> {
+    if b.kind == BindKind::Known {
+        return Some(Value::Bool(e.is_some_and(|e| {
+            !matches!(e.state.as_str(), "unavailable" | "unknown")
+        })));
+    }
     let e = e?;
     match &b.kind {
         BindKind::Attribute(a) => from_json(b, e.attributes.get(a)?),

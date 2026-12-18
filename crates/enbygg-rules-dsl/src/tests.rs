@@ -213,6 +213,56 @@ fn morning_schedule_with_timed_switch() {
     assert!(h.step(24 * H).is_empty());
 }
 
+/// A plugin connecting after the rules loaded, with the value already past the threshold, is
+/// not the threshold being crossed: the rule waits for a real change.
+#[test]
+fn a_device_that_appears_past_the_threshold_does_not_fire() {
+    let src = "when outdoor temperature goes below 0\n  notify \"Frost!\"\n";
+    let w = world();
+    let (unit, _) = DslCompiler.compile(src, &w, &Options::default()).unwrap();
+    let mut e = Engine::new();
+    e.load("t", unit, 0);
+    let run = |e: &mut Engine, state: &str| {
+        e.set_entity(
+            "sensor.outdoor_temperature",
+            Some(EntityValue {
+                state: state.into(),
+                ..Default::default()
+            }),
+        );
+        e.run(0, WallClock::default(), 0).len()
+    };
+    assert_eq!(e.run(0, WallClock::default(), 0).len(), 0, "entity missing");
+    assert_eq!(run(&mut e, "unavailable"), 0, "plugin not connected yet");
+    assert_eq!(run(&mut e, "-3"), 0, "first real value, already below");
+    assert_eq!(run(&mut e, "2"), 0);
+    assert_eq!(run(&mut e, "-1"), 1, "a real crossing");
+    // Above, offline, back below: it did cross while offline, so it counts.
+    assert_eq!(run(&mut e, "4"), 0);
+    assert_eq!(run(&mut e, "unavailable"), 0);
+    assert_eq!(run(&mut e, "-2"), 1);
+}
+
+/// Starting (or saving the file) after the time doesn't run the morning rule.
+#[test]
+fn at_rules_do_not_run_when_started_late() {
+    let mut h = Home::new_at(
+        "at 07:00\n  coffee maker on\n",
+        WallClock {
+            tod: 10 * H,
+            weekday: 3,
+        },
+    );
+    assert!(h.step(H).is_empty());
+    let until_seven_tomorrow = 24 * H - 11 * H + 7 * H;
+    assert_eq!(
+        h.step(until_seven_tomorrow),
+        ["switch.turn_on switch.coffee_maker"]
+    );
+    assert!(h.step(24 * H - MIN).is_empty());
+    assert_eq!(h.step(MIN), ["switch.turn_on switch.coffee_maker"]);
+}
+
 #[test]
 fn numeric_conditions() {
     let mut h = Home::new("when outdoor temperature goes below 0\n  notify \"Frost!\"\n");

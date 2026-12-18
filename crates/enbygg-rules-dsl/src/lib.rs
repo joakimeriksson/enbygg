@@ -1450,6 +1450,8 @@ struct Gen {
     pre: Vec<String>,
     body: Vec<String>,
     inputs: HashMap<String, String>,
+    /// Every entity an expression read, in order: `touched[mark..]` after building one.
+    touched: Vec<String>,
     n: usize,
 }
 
@@ -1470,6 +1472,7 @@ impl Gen {
 
     /// A BOOL input reading an entity (truthy, or `is 'state'`).
     fn bool_input(&mut self, entity: &str, is: Option<&str>) -> String {
+        self.touched.push(entity.to_string());
         let key = format!("b|{entity}|{}", is.unwrap_or_default());
         if let Some(v) = self.inputs.get(&key) {
             return v.clone();
@@ -1485,6 +1488,7 @@ impl Gen {
     }
 
     fn num_input(&mut self, entity: &str) -> String {
+        self.touched.push(entity.to_string());
         let key = format!("n|{entity}");
         if let Some(v) = self.inputs.get(&key) {
             return v.clone();
@@ -1496,6 +1500,7 @@ impl Gen {
     }
 
     fn text_input(&mut self, entity: &str) -> String {
+        self.touched.push(entity.to_string());
         let key = format!("s|{entity}");
         if let Some(v) = self.inputs.get(&key) {
             return v.clone();
@@ -1504,6 +1509,43 @@ impl Gen {
         self.decl(&v, "STRING", &format!("{{entity {}}}", st_str(entity)));
         self.inputs.insert(key, v.clone());
         v
+    }
+
+    /// TRUE while the entity exists with a real value.
+    fn known_input(&mut self, entity: &str) -> String {
+        let key = format!("k|{entity}");
+        if let Some(v) = self.inputs.get(&key) {
+            return v.clone();
+        }
+        let v = self.fresh("known");
+        self.decl(&v, "BOOL", &format!("{{entity {} known}}", st_str(entity)));
+        self.inputs.insert(key, v.clone());
+        v
+    }
+
+    /// An event: TRUE for one scan when `expr` turns TRUE, counted only once its inputs were
+    /// seen with real values and `expr` FALSE. So a rule doesn't fire because enbygg started,
+    /// a file was saved or a device came back online while already past the threshold; it
+    /// fires when the change itself is seen, as Home Assistant's triggers do.
+    /// `entities` are the inputs `expr` reads (`touched[mark..]`).
+    fn armed(&mut self, expr: &str, mark: usize) -> String {
+        let mut entities: Vec<String> = self.touched[mark..].to_vec();
+        entities.sort();
+        entities.dedup();
+        let known: Vec<String> = entities.iter().map(|e| self.known_input(e)).collect();
+        let (armed, q) = (self.fresh("armed"), self.fresh("ev"));
+        self.decl(&armed, "BOOL", "");
+        self.decl(&q, "BOOL", "");
+        let step = format!("{q} := {armed} AND ({expr}); {armed} := NOT ({expr});");
+        self.pre.push(if known.is_empty() {
+            step
+        } else {
+            format!(
+                "IF {} THEN {step} ELSE {q} := FALSE; END_IF;",
+                known.join(" AND ")
+            )
+        });
+        q
     }
 
     /// `RISING(CLK := expr)`, returning `eN.Q`.
@@ -1610,14 +1652,16 @@ impl Ctx<'_> {
             }
             Atom::Becomes(p, test) => {
                 let e = resolve(self.world, p, Self::want_for(test))?.clone();
+                let mark = self.g.touched.len();
                 let level = self.state_expr(&e, test);
-                self.g.rising(&level)
+                self.g.armed(&level, mark)
             }
             Atom::Crosses(p, op, n) => {
                 let e = resolve(self.world, p, Want::Numeric)?.clone();
+                let mark = self.g.touched.len();
                 let v = self.g.num_input(&e.entity_id);
                 self.g
-                    .rising(&format!("{v} {} {}", Self::cmp(*op), st_real(*n)))
+                    .armed(&format!("{v} {} {}", Self::cmp(*op), st_real(*n)), mark)
             }
             Atom::Changes(p) => {
                 let e = resolve(self.world, p, Want::Any)?.clone();
@@ -1656,8 +1700,10 @@ impl Ctx<'_> {
                 if *up { s } else { format!("NOT {s}") }
             }
             Atom::SunEdge(rises) => {
+                let mark = self.g.touched.len();
                 let s = self.sun(line)?;
-                self.g.rising(&if *rises { s } else { format!("NOT {s}") })
+                self.g
+                    .armed(&if *rises { s } else { format!("NOT {s}") }, mark)
             }
             Atom::Home(any) => {
                 let people = self.people(line)?;
@@ -1759,8 +1805,9 @@ pub fn translate(src: &str, world: &World) -> Result<String, SourceError> {
                 if c.has_edge() {
                     cx.cond(c, line)?
                 } else {
+                    let mark = cx.g.touched.len();
                     let l = cx.cond(c, line)?;
-                    cx.g.rising(&l)
+                    cx.g.armed(&l, mark)
                 }
             }
             Header::While(c) => {
@@ -1775,12 +1822,13 @@ pub fn translate(src: &str, world: &World) -> Result<String, SourceError> {
             Header::At { times, days } => {
                 let mut edges = Vec::new();
                 for t in times {
+                    let mark = cx.g.touched.len();
                     let level = match t {
                         AtTime::Tod(t) => format!("NOW_TOD() >= {}", st_tod(*t)),
                         AtTime::Sunrise => cx.sun(line)?,
                         AtTime::Sunset => format!("NOT {}", cx.sun(line)?),
                     };
-                    edges.push(cx.g.rising(&level));
+                    edges.push(cx.g.armed(&level, mark));
                 }
                 let mut e = format!("({})", edges.join(" OR "));
                 if let Some(d) = days {

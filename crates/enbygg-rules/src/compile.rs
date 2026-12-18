@@ -285,6 +285,9 @@ pub fn compile(unit: &Unit, opts: &Options) -> Result<CompiledUnit> {
             continue;
         };
         if let Some(b) = binding(decl, sym.addr, *ty)? {
+            if assigned_globals.contains(&idx) && b.kind == BindKind::Known {
+                return err(decl.span, "a `known` binding is read only");
+            }
             if assigned_globals.contains(&idx) {
                 out.global_outputs.push(b);
             } else {
@@ -390,6 +393,27 @@ fn binding(decl: &VarDecl, addr: Addr, ty: Ty) -> Result<Option<Binding>> {
     } else {
         BindKind::State
     };
+    for a in p
+        .args
+        .iter()
+        .filter_map(|a| match a {
+            PragmaArg::Value(l) => Some(l.as_text()),
+            PragmaArg::Named(..) => None,
+        })
+        .skip(1)
+    {
+        if a.eq_ignore_ascii_case("known") {
+            if ty != Ty::Bool {
+                return err(p.span, "`known` needs a BOOL variable");
+            }
+            kind = BindKind::Known;
+        } else {
+            return err(
+                p.span,
+                format!("unknown entity option `{a}`; did you mean `known`?"),
+            );
+        }
+    }
     let mut data = serde_json::Map::new();
     for (k, v) in p.named() {
         match k.to_ascii_lowercase().as_str() {
@@ -731,6 +755,11 @@ impl<'a> Compiler<'a> {
                 let Some(b) = binding(decl, sym.addr, ty)? else {
                     continue;
                 };
+                let writes = matches!(block.class, VarClass::Output)
+                    || (block.class == VarClass::Local && self.assigned_locals.contains(&key));
+                if writes && b.kind == BindKind::Known {
+                    return err(decl.span, "a `known` binding is read only");
+                }
                 match block.class {
                     VarClass::Input => inputs.push(b),
                     VarClass::Output => outputs.push(b),

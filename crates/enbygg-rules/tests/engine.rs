@@ -291,6 +291,27 @@ fn retain_survives_a_restart() {
     assert_eq!(e2.var("t/P/n"), Some(Value::Int(1)));
 }
 
+/// `{entity '…' known}` tells a missing or offline entity from a real value.
+#[test]
+fn known_binding_tells_offline_from_a_value() {
+    let mut e = engine(
+        "PROGRAM P VAR k : BOOL; {entity 'sensor.t' known} v : LREAL; {entity 'sensor.t'} END_VAR END_PROGRAM",
+    );
+    run(&mut e, 0);
+    assert_eq!(e.var("t/P/k"), Some(Value::Bool(false)), "missing");
+    set(&mut e, "sensor.t", "21.5");
+    run(&mut e, S);
+    assert_eq!(e.var("t/P/k"), Some(Value::Bool(true)));
+    set(&mut e, "sensor.t", "unavailable");
+    run(&mut e, 2 * S);
+    assert_eq!(e.var("t/P/k"), Some(Value::Bool(false)), "offline");
+    assert_eq!(
+        e.var("t/P/v"),
+        Some(Value::Real(21.5)),
+        "keeps the last value"
+    );
+}
+
 #[test]
 fn compile_errors_point_at_the_problem() {
     let cases = [
@@ -329,6 +350,18 @@ fn compile_errors_point_at_the_problem() {
         (
             "FUNCTION F : INT F := F(); END_FUNCTION PROGRAM P VAR x : INT; END_VAR x := F(); END_PROGRAM",
             "recursion",
+        ),
+        (
+            "PROGRAM P VAR k : INT; {entity 'sensor.t' known} END_VAR END_PROGRAM",
+            "`known` needs a BOOL",
+        ),
+        (
+            "PROGRAM P VAR k : BOOL; {entity 'sensor.t' known} END_VAR k := TRUE; END_PROGRAM",
+            "read only",
+        ),
+        (
+            "PROGRAM P VAR k : BOOL; {entity 'sensor.t' knwon} END_VAR END_PROGRAM",
+            "did you mean `known`",
         ),
     ];
     for (src, want) in cases {
