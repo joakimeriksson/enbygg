@@ -74,6 +74,8 @@ fn builtin_plugins() -> Vec<Arc<dyn enbygg_plugin_host::Factory>> {
     out.push(enbygg_plugin_host::native::<enbygg_plugin_p1::P1>());
     #[cfg(feature = "dirigera")]
     out.push(enbygg_plugin_host::native::<enbygg_plugin_dirigera::Dirigera>());
+    #[cfg(feature = "hue")]
+    out.push(enbygg_plugin_host::native::<enbygg_plugin_hue::Hue>());
     #[cfg(feature = "zigbee2mqtt")]
     out.push(enbygg_plugin_host::native::<
         enbygg_plugin_zigbee2mqtt::Zigbee2Mqtt,

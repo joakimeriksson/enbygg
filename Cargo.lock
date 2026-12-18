@@ -214,6 +214,7 @@ dependencies = [
  "enbygg-mqtt-broker",
  "enbygg-plugin-dirigera",
  "enbygg-plugin-host",
+ "enbygg-plugin-hue",
  "enbygg-plugin-p1",
  "enbygg-plugin-zigbee2mqtt",
  "enbygg-rules",
@@ -335,6 +336,14 @@ dependencies = [
  "tokio-tungstenite",
  "tracing",
  "wasmi",
+]
+
+[[package]]
+name = "enbygg-plugin-hue"
+version = "0.1.0"
+dependencies = [
+ "enbygg-plugin",
+ "serde_json",
 ]
 
 [[package]]

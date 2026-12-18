@@ -7,10 +7,11 @@ license.workspace = true
 rust-version.workspace = true
 
 [features]
-default = ["demo", "dirigera", "zigbee2mqtt", "p1", "wasm"]
+default = ["demo", "dirigera", "hue", "zigbee2mqtt", "p1", "wasm"]
 demo = ["dep:enbygg-demo"]
 # Built-in plugins.
 dirigera = ["dep:enbygg-plugin-dirigera"]
+hue = ["dep:enbygg-plugin-hue"]
 p1 = ["dep:enbygg-plugin-p1"]
 # Zigbee devices through Zigbee2MQTT, and the built-in MQTT broker.
 zigbee2mqtt = ["dep:enbygg-plugin-zigbee2mqtt", "dep:enbygg-mqtt-broker"]
@@ -25,6 +26,7 @@ enbygg-rules-dsl.workspace = true
 enbygg-demo = { workspace = true, optional = true }
 enbygg-plugin-host = { workspace = true, default-features = false }
 enbygg-plugin-dirigera = { workspace = true, optional = true }
+enbygg-plugin-hue = { workspace = true, optional = true }
 enbygg-plugin-p1 = { workspace = true, optional = true }
 enbygg-plugin-zigbee2mqtt = { workspace = true, optional = true }
 enbygg-mqtt-broker = { workspace = true, optional = true }

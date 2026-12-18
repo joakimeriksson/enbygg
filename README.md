@@ -147,6 +147,20 @@ the plugin and says which file to delete to pair afresh.
 
 The older `[[dirigera]] host = "…"` form still works.
 
+### Philips Hue
+
+```toml
+[[plugin]]
+use = "hue"
+host = "192.168.1.30"   # the Hue Bridge
+```
+
+On first start, press the round link button on the bridge when the log asks. enbygg gets its own
+key, so the Hue app and other systems paired with the bridge keep working. Lights (on/off,
+brightness, colour temperature), motion, temperature, light level and contact sensors, batteries
+and dimmer buttons appear with their Hue names and rooms, and change live over the bridge's event
+stream. Tested against recorded API responses, not yet against a real bridge.
+
 ### Zigbee devices through Zigbee2MQTT
 
 [Zigbee2MQTT](https://www.zigbee2mqtt.io) runs a Zigbee USB stick and publishes every paired
@@ -211,6 +225,7 @@ scripts/build-plugins.sh                    # dist/plugins/{p1,dirigera,mqtt}.wa
 | `crates/enbygg-plugin-host` | Runs plugins natively or in wasmi; network with manifest checks and pinned TLS; supervision |
 | `plugins/p1` | P1/HAN electricity meters (DSMR telegrams over TCP) |
 | `plugins/dirigera` | IKEA DIRIGERA hub: pairing, devices, live events |
+| `plugins/hue` | Philips Hue Bridge (API v2): pairing, lights and sensors, live event stream |
 | `plugins/zigbee2mqtt` | Zigbee devices through Zigbee2MQTT's own device list |
 | `crates/enbygg-mqtt` | MQTT 3.1.1 packets and topic filters, no I/O (shared by broker and plugin) |
 | `crates/enbygg-mqtt-broker` | The built-in MQTT broker |
