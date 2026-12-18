@@ -14,7 +14,8 @@ are in [design.md](design.md).
 
 - **API edge** (`enbygg-ha-api`): HA's login flow and tokens, the WebSocket and REST APIs (state
   changes go out as compressed diffs), the official frontend's files with enbygg's logo and rust
-  theme, the Settings pages' commands for entities, devices and areas, and Jinja templates.
+  theme, and the Settings pages' commands for entities, devices and areas. HA's Jinja templates are
+  left out on purpose.
 - **Kernel** (`enbygg-core`):
   - **State machine.** Each write swaps a pointer, so readers never copy a state. HA's rules are
     kept: an unchanged value only bumps `last_reported`.
@@ -80,7 +81,7 @@ itself used about 200 to 320 MiB in the other projects' tests.
 | `enbygg-plugin` | Plugin SDK: events in, requests out, no I/O of its own | done |
 | `enbygg-plugin-host` | Runs plugins natively or in WebAssembly, does their networking | done |
 | `plugins/p1`, `plugins/dirigera` | Example plugins: P1/HAN meter over TCP, IKEA DIRIGERA hub | done |
-| `plugins/mqtt`, `enbygg-mqtt`, `enbygg-mqtt-broker` | MQTT devices through HA discovery, and a built-in broker | done |
+| `plugins/zigbee2mqtt`, `enbygg-mqtt`, `enbygg-mqtt-broker` | Zigbee devices through Zigbee2MQTT's device list, and a built-in MQTT broker | done |
 | `enbygg-recorder` | History: SQLite on a Pi, a ring buffer on tiny boards | planned |
 
 Figures are from the M1 build of December 2026.

@@ -15,7 +15,6 @@ Findings from M0 that HA clients rely on:
 
 - The login page posts JSON as `text/plain`, and the token request as `multipart/form-data`;
   both must be accepted.
-- Template booleans render as `True`/`False` (Python style), which minijinja already does.
 - On load the 2026.11 frontend also asks for `recorder/info`, `http/config` and
   `frontend/get_icons`; `unknown_command` is tolerated for all three.
 
@@ -87,7 +86,7 @@ Python integrations in-process.
 | `enbygg-demo` | Demo entities (lights, switch, sensors) | M0 |
 | `enbygg` | The binary: config, CLI, wiring | M0 |
 | `enbygg-rules`, `enbygg-rules-dsl` | Rules engine with IEC 61131-3 Structured Text, and the rules DSL (§7) | M1 (done) |
-| `plugins/mqtt`, `enbygg-mqtt`, `enbygg-mqtt-broker` | MQTT discovery (Zigbee2MQTT, ESPHome, Tasmota, …) as a plugin, the protocol without I/O, and a built-in broker | M1 (done) |
+| `plugins/zigbee2mqtt`, `enbygg-mqtt`, `enbygg-mqtt-broker` | Zigbee2MQTT as a plugin (its own device list, no templates), the MQTT protocol without I/O, and a built-in broker | M1 (done) |
 | `enbygg-plugin` | Plugin SDK: events, actions, typed entities, test harness, WebAssembly export (§6) | done |
 | `enbygg-plugin-host` | Runs plugins natively or in wasmi; manifest-checked network, pinned TLS, supervision (§6) | done |
 | `plugins/p1`, `plugins/dirigera` | Example plugins: P1/HAN meters, IKEA DIRIGERA (§6) | done |
@@ -181,8 +180,10 @@ integrations, in four layers:
    climate, lock, fan, button, number, select and event next. Every plugin maps onto these, so
    rules, the UI and the API work for every device unchanged.
 2. **Generic bridges for self-describing protocols**, no per-device code:
-   - **MQTT with HA's discovery format.** The biggest lever: Zigbee2MQTT, Z-Wave JS UI, Tasmota,
-     Valetudo, OpenMQTTGateway and many DIY devices already announce themselves in it.
+   - **Zigbee2MQTT's own device list** (done): typed descriptions of every device, so no HA
+     discovery and no Jinja templates. HA's MQTT discovery format is deliberately not used: its
+     templates are one of the HA features enbygg leaves out. Tasmota and Z-Wave JS get native
+     plugins the same way, through their own descriptions.
    - **ESPHome** (devices list their own entities), **Matter** (standard device types).
    - One plugin per ecosystem, not per device: Z-Wave JS, Shelly, Hue, DIRIGERA.
 3. **Devices described as config, not code** (planned): "poll this URL or topic, map these JSON
@@ -531,7 +532,7 @@ Pick wasmi unless it misses the tiny budget by more than 2 MiB or its call overh
 | | Scope | Done when |
 |---|---|---|
 | **M0** | Kernel, HA API, auth, demo integration | The official frontend logs in, shows demo entities and toggles them; unit tests pass |
-| **M1** | Persistence of registries (done), rules engine with Structured Text and the rules DSL (done), live monitoring, MQTT discovery and Zigbee2MQTT (done: plugin and built-in broker), differential test harness | A real Zigbee2MQTT home runs on a Pi with DSL rules; replay tests in CI |
+| **M1** | Persistence of registries (done), rules engine with Structured Text and the rules DSL (done), live monitoring, Zigbee2MQTT (done: plugin on its own device list, and a built-in broker), differential test harness | A real Zigbee2MQTT home runs on a Pi with DSL rules; replay tests in CI |
 | **M2** | UI rule builder and online-monitoring view; plugin SDK, WASM plugin host (wasmi) and capability manifest (done), process plugins | An unmodified ST program runs; a DSL rule written in the UI builder runs; a sandboxed WASM integration controls a real device |
 | **M3** | ESPHome, Matter, recorder and history, HA import, plain-English rules | Daily driver for a typical home |
 

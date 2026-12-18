@@ -34,7 +34,7 @@ axum.workspace = true
 enbygg-mqtt.workspace = true
 enbygg-mqtt-broker.workspace = true
 enbygg-plugin-dirigera.workspace = true
-enbygg-plugin-mqtt.workspace = true
+enbygg-plugin-zigbee2mqtt.workspace = true
 enbygg-plugin-p1.workspace = true
 hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio", "server", "service"] }

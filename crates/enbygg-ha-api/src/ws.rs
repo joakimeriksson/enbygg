@@ -21,7 +21,7 @@ use tokio::sync::mpsc;
 
 use crate::auth::User;
 use crate::data::DataChange;
-use crate::{AppState, HA_VERSION, frontend, template};
+use crate::{AppState, HA_VERSION, frontend};
 
 const MAX_MESSAGE: usize = 4 << 20;
 const AUTH_TIMEOUT: Duration = Duration::from_secs(10);
@@ -332,26 +332,6 @@ impl Conn {
                 app.hass.bus().fire(ev);
                 result(id, json!({ "context": ctx.to_json() }))
             }
-            "render_template" => {
-                let tpl = str_field("template").unwrap_or_default();
-                let vars = msg.get("variables").cloned().unwrap_or(Value::Null);
-                let strict = msg.get("strict").and_then(Value::as_bool).unwrap_or(false);
-                match template::render(&app.hass, &tpl, &vars, strict) {
-                    Ok(out) => {
-                        self.subs.insert(id, Sub::Passive);
-                        self.outbox.push(result(id, Value::Null));
-                        event(
-                            id,
-                            json!({
-                                "result": out,
-                                "listeners": {"all": false, "entities": [], "domains": [], "time": false},
-                            }),
-                        )
-                    }
-                    Err(e) => error(id, "template_error", &e),
-                }
-            }
-
             // Registries without content yet.
             "config/floor_registry/list"
             | "config/label_registry/list"

@@ -360,5 +360,9 @@ fn an_imported_token_pins_the_certificate_on_first_connect() {
     else {
         panic!("no connection")
     };
-    assert_eq!(tls.as_ref().and_then(|t| t.pin.clone()), None, "first connect is unpinned");
+    assert_eq!(
+        tls.as_ref().and_then(|t| t.pin.clone()),
+        None,
+        "first connect is unpinned"
+    );
 }

@@ -4,9 +4,10 @@
 //! cargo run -p enbygg-mqtt-broker --example fake_zigbee2mqtt -- 127.0.0.1:1883 [user password]
 //! ```
 //!
-//! It announces a bulb, a plug with a power meter, a motion sensor, a climate sensor and a
-//! door contact the way Zigbee2MQTT does (HA discovery, retained), answers `…/set` commands,
-//! and sends sensor readings every few seconds.
+//! It publishes a device list the way Zigbee2MQTT does (`zigbee2mqtt/bridge/devices`,
+//! retained): a bulb, a plug with a power meter, a motion sensor, a climate sensor, a door
+//! contact, a water leak sensor and a radiator valve. It answers `…/set` and `…/get`, and sends
+//! sensor readings every few seconds.
 
 #![allow(clippy::unwrap_used)]
 
@@ -54,175 +55,59 @@ impl Z2m {
     }
 }
 
-fn device(id: &str, name: &str, vendor: &str, model: &str) -> Value {
-    json!({"identifiers": [format!("zigbee2mqtt_{id}")], "name": name, "manufacturer": vendor,
-           "model": model, "sw_version": "1.2.3", "via_device": "zigbee2mqtt_bridge"})
+fn numeric(name: &str, unit: &str) -> Value {
+    json!({"type": "numeric", "name": name, "property": name, "access": 1, "unit": unit})
 }
 
-fn availability() -> Value {
-    json!([{"topic": "zigbee2mqtt/bridge/state", "value_template": "{{ value_json.state }}"}])
+fn binary(name: &str, on: Value, off: Value) -> Value {
+    json!({"type": "binary", "name": name, "property": name, "access": 1,
+           "value_on": on, "value_off": off})
 }
 
-/// (discovery topic, config) for every entity, Zigbee2MQTT style.
-fn discovery() -> Vec<(String, Value)> {
-    let mut out = Vec::new();
-    let mut add = |component: &str,
-                   id: &str,
-                   object: &str,
-                   dev: &Value,
-                   name: &str,
-                   mut cfg: Value| {
-        let base = json!({
-            "availability": availability(),
-            "device": dev,
-            "name": if object == component { Value::Null } else { Value::from(name) },
-            "unique_id": format!("{id}_{object}_zigbee2mqtt"),
-            "origin": {"name": "Zigbee2MQTT", "sw": "2.1.0", "url": "https://www.zigbee2mqtt.io"},
-        });
-        for (k, v) in base.as_object().unwrap() {
-            cfg[k] = v.clone();
-        }
-        out.push((
-            format!("homeassistant/{component}/{id}/{object}/config"),
-            cfg,
-        ));
-    };
+fn on_off() -> Value {
+    json!({"type": "binary", "name": "state", "property": "state", "access": 7,
+           "value_on": "ON", "value_off": "OFF", "value_toggle": "TOGGLE"})
+}
 
-    let bulb = device(
-        "0x000b57fffec6a5b2",
-        "Living room bulb",
-        "IKEA",
-        "TRADFRI bulb E27 WS 806 lm",
-    );
-    add(
-        "light",
-        "0x000b57fffec6a5b2",
-        "light",
-        &bulb,
-        "",
-        json!({
-        "schema": "json", "brightness": true, "brightness_scale": 254,
-        "supported_color_modes": ["color_temp"], "min_mireds": 250, "max_mireds": 454,
-        "command_topic": "zigbee2mqtt/Living room bulb/set", "state_topic": "zigbee2mqtt/Living room bulb"}),
-    );
-    add(
-        "select",
-        "0x000b57fffec6a5b2",
-        "power_on_behavior",
-        &bulb,
-        "Power-on behavior",
-        json!({
-        "entity_category": "config", "options": ["off", "on", "toggle", "previous"],
-        "command_topic": "zigbee2mqtt/Living room bulb/set/power_on_behavior",
-        "state_topic": "zigbee2mqtt/Living room bulb", "value_template": "{{ value_json.power_on_behavior }}"}),
-    );
+fn dev(
+    ieee: &str,
+    name: &str,
+    kind: &str,
+    vendor: &str,
+    model: &str,
+    what: &str,
+    exposes: Value,
+) -> Value {
+    json!({"ieee_address": ieee, "type": kind, "friendly_name": name, "interview_completed": true,
+           "supported": true, "disabled": false, "software_build_id": "1.2.3",
+           "definition": {"vendor": vendor, "model": model, "description": what, "exposes": exposes}})
+}
 
-    let plug = device(
-        "0x7cb03eaa0a0b3c4d",
-        "Coffee machine plug",
-        "IKEA",
-        "TRETAKT smart plug",
-    );
-    add(
-        "switch",
-        "0x7cb03eaa0a0b3c4d",
-        "switch",
-        &plug,
-        "",
-        json!({
-        "command_topic": "zigbee2mqtt/Coffee machine plug/set", "state_topic": "zigbee2mqtt/Coffee machine plug",
-        "payload_on": "ON", "payload_off": "OFF", "value_template": "{{ value_json.state }}"}),
-    );
-    add(
-        "sensor",
-        "0x7cb03eaa0a0b3c4d",
-        "power",
-        &plug,
-        "Power",
-        json!({
-        "device_class": "power", "unit_of_measurement": "W", "state_class": "measurement",
-        "state_topic": "zigbee2mqtt/Coffee machine plug", "value_template": "{{ value_json.power }}"}),
-    );
-    add(
-        "sensor",
-        "0x7cb03eaa0a0b3c4d",
-        "energy",
-        &plug,
-        "Energy",
-        json!({
-        "device_class": "energy", "unit_of_measurement": "kWh", "state_class": "total_increasing",
-        "state_topic": "zigbee2mqtt/Coffee machine plug", "value_template": "{{ value_json.energy }}"}),
-    );
-
-    let motion = device("0x00158d0001a2b3c4", "Hallway motion", "Aqara", "RTCGQ11LM");
-    add(
-        "binary_sensor",
-        "0x00158d0001a2b3c4",
-        "occupancy",
-        &motion,
-        "Occupancy",
-        json!({
-        "device_class": "motion", "payload_on": true, "payload_off": false,
-        "state_topic": "zigbee2mqtt/Hallway motion", "value_template": "{{ value_json.occupancy }}"}),
-    );
-    add(
-        "sensor",
-        "0x00158d0001a2b3c4",
-        "illuminance",
-        &motion,
-        "Illuminance",
-        json!({
-        "device_class": "illuminance", "unit_of_measurement": "lx", "state_class": "measurement",
-        "state_topic": "zigbee2mqtt/Hallway motion", "value_template": "{{ value_json.illuminance }}"}),
-    );
-    add(
-        "sensor",
-        "0x00158d0001a2b3c4",
-        "battery",
-        &motion,
-        "Battery",
-        json!({
-        "device_class": "battery", "unit_of_measurement": "%", "state_class": "measurement",
-        "entity_category": "diagnostic",
-        "state_topic": "zigbee2mqtt/Hallway motion", "value_template": "{{ value_json.battery }}"}),
-    );
-
-    let climate = device(
-        "0x00158d0002c3d4e5",
-        "Bedroom climate",
-        "Aqara",
-        "WSDCGQ11LM",
-    );
-    for (object, name, class, unit) in [
-        ("temperature", "Temperature", "temperature", "°C"),
-        ("humidity", "Humidity", "humidity", "%"),
-        ("pressure", "Pressure", "atmospheric_pressure", "hPa"),
-    ] {
-        add(
-            "sensor",
-            "0x00158d0002c3d4e5",
-            object,
-            &climate,
-            name,
-            json!({
-            "device_class": class, "unit_of_measurement": unit, "state_class": "measurement",
-            "state_topic": "zigbee2mqtt/Bedroom climate",
-            "value_template": format!("{{{{ value_json.{object} }}}}")}),
-        );
-    }
-
-    let door = device("0x00158d0003e4f5a6", "Front door", "Aqara", "MCCGQ11LM");
-    add(
-        "binary_sensor",
-        "0x00158d0003e4f5a6",
-        "contact",
-        &door,
-        "Door",
-        json!({
-        "device_class": "door", "payload_on": false, "payload_off": true,
-        "state_topic": "zigbee2mqtt/Front door", "value_template": "{{ value_json.contact }}"}),
-    );
-    out
+/// `zigbee2mqtt/bridge/devices`, as Zigbee2MQTT 2.x publishes it.
+fn device_list() -> Value {
+    let lqi = json!({"type": "numeric", "name": "linkquality", "property": "linkquality",
+                     "access": 1, "unit": "lqi", "category": "diagnostic"});
+    json!([
+        {"ieee_address": "0x00124b0000000000", "type": "Coordinator", "friendly_name": "Coordinator", "definition": null},
+        dev("0x000b57fffec6a5b2", "Living room bulb", "Router", "IKEA", "LED1836G9",
+            "TRADFRI bulb E27 WS 806 lm", json!([
+                {"type": "light", "features": [on_off(),
+                    {"type": "numeric", "name": "brightness", "property": "brightness", "access": 7, "value_min": 0, "value_max": 254},
+                    {"type": "numeric", "name": "color_temp", "property": "color_temp", "access": 7, "unit": "mired", "value_min": 250, "value_max": 454}]},
+                lqi])),
+        dev("0x0017880102030405", "Coffee machine plug", "Router", "IKEA", "E1603", "TRADFRI control outlet",
+            json!([{"type": "switch", "features": [on_off()]}, numeric("power", "W"), numeric("energy", "kWh"), lqi])),
+        dev("0x00158d0001a2b3c4", "Hallway motion", "EndDevice", "Aqara", "RTCGQ11LM", "Motion sensor",
+            json!([binary("occupancy", json!(true), json!(false)), numeric("illuminance", "lx"), numeric("battery", "%"), lqi])),
+        dev("0x00158d0001a2b3c5", "Bedroom climate", "EndDevice", "Aqara", "WSDCGQ11LM", "Temperature and humidity sensor",
+            json!([numeric("temperature", "°C"), numeric("humidity", "%"), numeric("pressure", "hPa"), numeric("battery", "%")])),
+        dev("0x00158d0001a2b3c6", "Hall/Front door", "EndDevice", "Aqara", "MCCGQ11LM", "Door and window sensor",
+            json!([binary("contact", json!(false), json!(true)), numeric("battery", "%")])),
+        dev("0x00158d0001a2b3c7", "Badrum/Leak sensor", "EndDevice", "Aqara", "SJCGQ11LM", "Water leak sensor",
+            json!([binary("water_leak", json!(true), json!(false)), numeric("battery", "%")])),
+        dev("0x00158d0001a2b3c8", "Radiator", "EndDevice", "Tuya", "TS0601", "Radiator valve",
+            json!([{"type": "climate", "features": []}, numeric("battery", "%")])),
+    ])
 }
 
 fn main() {
@@ -251,10 +136,7 @@ fn main() {
     }));
     z.send(Packet::Subscribe {
         packet_id: 1,
-        filters: vec![
-            ("zigbee2mqtt/+/set".into(), QoS::AtMostOnce),
-            ("homeassistant/status".into(), QoS::AtMostOnce),
-        ],
+        filters: vec![("zigbee2mqtt/#".into(), QoS::AtMostOnce)],
     });
 
     let mut bulb = json!({"state": "OFF", "brightness": 180, "color_temp": 370, "color_mode": "color_temp", "power_on_behavior": "previous", "linkquality": 120});
@@ -264,13 +146,9 @@ fn main() {
     let mut climate =
         json!({"temperature": 20.4, "humidity": 41.2, "pressure": 1013.1, "battery": 93});
     let mut door = json!({"contact": true, "battery": 100});
+    let leak = json!({"water_leak": false, "battery": 98});
 
-    let announce = |z: &mut Z2m| {
-        for (topic, cfg) in discovery() {
-            z.publish(&topic, &cfg, true);
-        }
-    };
-    announce(&mut z);
+    z.publish("zigbee2mqtt/bridge/devices", &device_list(), true);
     z.publish(
         "zigbee2mqtt/bridge/state",
         &json!({"state": "online"}),
@@ -281,12 +159,13 @@ fn main() {
         z.publish("zigbee2mqtt/Coffee machine plug", p, true);
         z.publish("zigbee2mqtt/Hallway motion", m, true);
         z.publish("zigbee2mqtt/Bedroom climate", c, true);
-        z.publish("zigbee2mqtt/Front door", d, true);
+        z.publish("zigbee2mqtt/Hall/Front door", d, true);
     };
     states(&mut z, &bulb, &plug, &motion, &climate, &door);
+    z.publish("zigbee2mqtt/Badrum/Leak sensor", &leak, true);
     println!(
-        "fake Zigbee2MQTT: announced {} entities on {addr}",
-        discovery().len()
+        "fake Zigbee2MQTT: {} devices on {addr}",
+        device_list().as_array().map_or(0, |d| d.len() - 1)
     );
 
     let started = Instant::now();
@@ -295,19 +174,19 @@ fn main() {
     loop {
         for p in z.poll() {
             let text = String::from_utf8_lossy(&p.payload).to_string();
-            if p.topic == "homeassistant/status" {
-                if text == "online" {
-                    println!("enbygg came online: announcing again");
-                    announce(&mut z);
-                    states(&mut z, &bulb, &plug, &motion, &climate, &door);
+            let Some(rest) = p.topic.strip_prefix("zigbee2mqtt/") else {
+                continue;
+            };
+            if let Some(name) = rest.strip_suffix("/get") {
+                println!("state asked for {name}");
+                match name {
+                    "Living room bulb" => z.publish(&p.topic.replace("/get", ""), &bulb, true),
+                    "Coffee machine plug" => z.publish(&p.topic.replace("/get", ""), &plug, true),
+                    _ => {}
                 }
                 continue;
             }
-            let Some(name) = p
-                .topic
-                .strip_prefix("zigbee2mqtt/")
-                .and_then(|t| t.strip_suffix("/set"))
-            else {
+            let Some(name) = rest.strip_suffix("/set") else {
                 continue;
             };
             // Like Zigbee2MQTT, a payload that is not JSON is the new state ("ON").
@@ -346,7 +225,7 @@ fn main() {
             z.publish("zigbee2mqtt/Hallway motion", &motion, true);
             if tick % 6 == 3 {
                 door["contact"] = json!(!door["contact"].as_bool().unwrap_or(true));
-                z.publish("zigbee2mqtt/Front door", &door, true);
+                z.publish("zigbee2mqtt/Hall/Front door", &door, true);
             }
             if plug["state"] == "ON" {
                 let e = plug["energy"].as_f64().unwrap_or(0.0) + 0.0016;

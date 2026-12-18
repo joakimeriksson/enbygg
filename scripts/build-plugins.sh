@@ -3,9 +3,9 @@
 #   rustup target add wasm32-unknown-unknown   (once)
 set -eu
 cd "$(dirname "$0")/.."
-cargo build --profile wasm --target wasm32-unknown-unknown -p enbygg-plugin-p1 -p enbygg-plugin-dirigera -p enbygg-plugin-mqtt
+cargo build --profile wasm --target wasm32-unknown-unknown -p enbygg-plugin-p1 -p enbygg-plugin-dirigera -p enbygg-plugin-zigbee2mqtt
 mkdir -p dist/plugins
-for p in p1 dirigera mqtt; do
+for p in p1 dirigera zigbee2mqtt; do
   cp "target/wasm32-unknown-unknown/wasm/enbygg_plugin_$p.wasm" "dist/plugins/$p.wasm"
 done
 ls -l dist/plugins

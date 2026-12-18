@@ -98,8 +98,8 @@
     <text class="t" x="858" y="365" text-anchor="middle">Settings pages</text>
     <text class="s" x="858" y="383" text-anchor="middle">entities, devices, areas</text>
     <rect class="pn" x="956" y="344" width="160" height="48" rx="10"/>
-    <text class="t" x="1036" y="365" text-anchor="middle">Templates</text>
-    <text class="s" x="1036" y="383" text-anchor="middle">Jinja, minijinja</text>
+    <text class="t" x="1036" y="365" text-anchor="middle">Registries</text>
+    <text class="s" x="1036" y="383" text-anchor="middle">HA .storage format</text>
   </g>
 
   <!-- API to kernel -->
@@ -202,10 +202,10 @@
 
   <!-- Planned -->
   <rect class="dash" x="668" y="808" width="184" height="112" rx="14"/>
-  <text class="t" x="760" y="846" text-anchor="middle">MQTT</text>
-  <text class="s" x="760" y="866" text-anchor="middle">Zigbee2MQTT, Tasmota</text>
-  <text class="s" x="760" y="884" text-anchor="middle">ESPHome, Matter</text>
-  <text class="r" x="760" y="906" text-anchor="middle">next</text>
+  <text class="t" x="760" y="846" text-anchor="middle">Zigbee2MQTT</text>
+  <text class="s" x="760" y="866" text-anchor="middle">built-in MQTT broker</text>
+  <text class="s" x="760" y="884" text-anchor="middle">next: ESPHome, Matter</text>
+  <text class="r" x="760" y="906" text-anchor="middle">done</text>
 
   <!-- P1 meter -->
   <g>

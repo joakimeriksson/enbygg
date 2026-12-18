@@ -10,7 +10,6 @@ pub mod http;
 pub mod icons;
 pub mod registries;
 pub mod storage;
-pub mod template;
 pub mod ws;
 
 use std::future::Future;

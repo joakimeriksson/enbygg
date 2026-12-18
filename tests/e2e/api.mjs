@@ -103,9 +103,9 @@ const bad2 = await resultOf(send({ type: "call_service", domain: "light", servic
   service_data: { entity_id: "light.living_room_lamp", brightness: 999 } }));
 ok(bad2.error?.code === "invalid_format", "invalid service data rejected");
 
-const tpl = send({ type: "render_template", template: "{{ states('light.living_room_lamp') }}", variables: {} });
-const rendered = await next((m) => m.id === tpl && m.type === "event", "template event");
-ok(rendered.event.result === "on", "render_template");
+// Templates are not part of enbygg: render_template is answered like any unknown command.
+const tpl = await resultOf(send({ type: "render_template", template: "{{ 1 }}", variables: {} }));
+ok(tpl.error?.code === "unknown_command", "no templates");
 
 i = send({ type: "frontend/set_user_data", key: "core", value: { showAdvanced: true } });
 ok((await resultOf(i)).success, "set user data");

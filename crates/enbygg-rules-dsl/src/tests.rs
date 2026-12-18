@@ -569,7 +569,7 @@ fn english_words_find_swedish_rooms_and_sensor_kinds() {
         )
         .unwrap();
     let mut eng = Engine::new();
-    let mut set = |eng: &mut Engine, s: &str| {
+    let set = |eng: &mut Engine, s: &str| {
         eng.set_entity(
             "binary_sensor.fuktsensor_badrum",
             Some(EntityValue {

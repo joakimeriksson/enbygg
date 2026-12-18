@@ -53,21 +53,24 @@ impl Frontend {
     }
 }
 
-/// Render `index.html` as HA does: `theme_color` and no extra modules.
-fn render_index(template: &str) -> String {
-    let env = minijinja::Environment::new();
-    let ctx = json!({
-        "theme_color": THEME_COLOR,
-        "extra_modules": [],
-        "extra_js_es5": [],
-    });
-    match env.render_str(template, ctx) {
-        Ok(html) => html,
-        Err(e) => {
-            tracing::warn!("index.html did not render ({e}); serving it with plain substitution");
-            template.replace("{{ theme_color }}", THEME_COLOR)
-        }
+/// Fill in `index.html` as HA does: `theme_color`, and no extra modules. The file has two
+/// `{% for %}` loops over the (empty) module lists and one value, so no template engine.
+fn render_index(page: &str) -> String {
+    let mut out = String::with_capacity(page.len());
+    let mut rest = page;
+    while let Some(start) = rest.find("{%") {
+        let Some(end) = rest[start..]
+            .find("endfor")
+            .and_then(|e| rest[start + e..].find("%}").map(|c| start + e + c + 2))
+        else {
+            break;
+        };
+        // `{%-`/`-%}` trim the whitespace around the loop.
+        out.push_str(rest[..start].trim_end());
+        rest = rest[end..].trim_start();
     }
+    out.push_str(rest);
+    out.replace("{{ theme_color }}", THEME_COLOR)
 }
 
 /// Routes for the frontend's files and pages. Without a frontend directory, `/` says how to

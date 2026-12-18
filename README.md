@@ -8,8 +8,8 @@ Status: **M0 done, M1 in progress.** The kernel, HA API, auth, a demo integratio
 engine and plugins (built in or WebAssembly) work: the official HA frontend logs in, shows the
 entities by area and toggles them, and rules run as `automation.*` entities. Entities, devices and
 areas, and the names and rooms you give them, are kept across restarts in HA's own `.storage`
-format. MQTT devices (Zigbee2MQTT, ESPHome, Tasmota, Shelly, …) appear through HA discovery, and
-enbygg can be their broker. See [docs/design.md](docs/design.md)
+format. Zigbee devices appear through Zigbee2MQTT, read from its own device list, and enbygg can
+be its MQTT broker. See [docs/design.md](docs/design.md)
 for the design, comparison with other projects and the roadmap, and
 [docs/architecture.md](docs/architecture.md) for a tour of the server.
 
@@ -147,11 +147,16 @@ the plugin and says which file to delete to pair afresh.
 
 The older `[[dirigera]] host = "…"` form still works.
 
-### MQTT devices: Zigbee2MQTT, ESPHome, Tasmota, Shelly, …
+### Zigbee devices through Zigbee2MQTT
 
-Devices that announce themselves with Home Assistant's MQTT discovery show up on their own, with
-their device, name, units and availability. Turn on enbygg's built-in broker and point the
-devices at this machine; no separate Mosquitto needed:
+[Zigbee2MQTT](https://www.zigbee2mqtt.io) runs a Zigbee USB stick and publishes every paired
+device, with what it can do, on MQTT. enbygg reads that device list directly
+(`zigbee2mqtt/bridge/devices`): lights, plugs and sensors appear with their names, units and
+availability, with no templates and nothing to set up per device. A friendly name like
+`Kök/Taklampa` puts the device "Taklampa" in the room Kök.
+
+Turn on enbygg's built-in broker and point Zigbee2MQTT at this machine; no separate Mosquitto
+needed:
 
 ```toml
 [mqtt]
@@ -161,31 +166,31 @@ zigbee2mqtt = "pick-a-password"
 ```
 
 In Zigbee2MQTT's `configuration.yaml`, set `mqtt.server: mqtt://<enbygg's address>:1883` with that
-user and password, and `homeassistant.enabled: true`. Retained messages (discovery configs) are
-kept in `.storage/mqtt.retained`, so devices are back at once after a restart.
+user and password. Its Home Assistant integration (`homeassistant:`) is not needed. Retained
+messages are kept in `.storage/mqtt.retained`, so devices are back at once after a restart.
 
 Already have a broker? Use it instead:
 
 ```toml
 [[plugin]]
-use = "mqtt"
+use = "zigbee2mqtt"
 host = "192.168.1.10"  # default 127.0.0.1
 port = 1883
 username = "enbygg"
 password = "…"
-# discovery_prefix = "homeassistant"
+# base_topic = "zigbee2mqtt"
 ```
 
-- **Supported:** sensor, binary sensor (with `off_delay`), switch, and light (`json` and basic
-  schemas: brightness and colour temperature), both discovery forms (per entity and per device
-  with `components`), HA's key abbreviations and `~` base topics, value templates, availability
-  in all three modes, and the birth/will messages on `homeassistant/status`.
-- **Not yet:** cover, climate, fan, lock, select, number, button and the other platforms. They
-  are skipped and listed in the log ("select entities are not supported yet"), and colour lights
-  are offered with brightness and colour temperature only.
+- **Supported:** lights (on/off, brightness, colour temperature), switches and plugs, sensors
+  (temperature, humidity, pressure, illuminance, power, energy, battery, CO₂, …), binary sensors
+  (motion, presence, contact, water leak, smoke, gas, …) and remotes' button presses (`action`).
+  Device and bridge availability, renames and removals in Zigbee2MQTT follow through.
+- **Not yet:** covers, locks, climate and fans (listed in the log: "climate devices are not
+  supported yet; skipping Radiator"), and colour (lights are offered with brightness and colour
+  temperature).
 - Tested against a fake Zigbee2MQTT
-  (`cargo run -p enbygg-mqtt-broker --example fake_zigbee2mqtt -- 127.0.0.1:1883 user pass`) and
-  recorded-style payloads from Zigbee2MQTT, Tasmota and ESPHome, not yet against real hardware.
+  (`cargo run -p enbygg-mqtt-broker --example fake_zigbee2mqtt -- 127.0.0.1:1883 user pass`),
+  not yet against real hardware.
 
 ### Building the WebAssembly versions
 
@@ -206,7 +211,7 @@ scripts/build-plugins.sh                    # dist/plugins/{p1,dirigera,mqtt}.wa
 | `crates/enbygg-plugin-host` | Runs plugins natively or in wasmi; network with manifest checks and pinned TLS; supervision |
 | `plugins/p1` | P1/HAN electricity meters (DSMR telegrams over TCP) |
 | `plugins/dirigera` | IKEA DIRIGERA hub: pairing, devices, live events |
-| `plugins/mqtt` | MQTT devices through HA discovery |
+| `plugins/zigbee2mqtt` | Zigbee devices through Zigbee2MQTT's own device list |
 | `crates/enbygg-mqtt` | MQTT 3.1.1 packets and topic filters, no I/O (shared by broker and plugin) |
 | `crates/enbygg-mqtt-broker` | The built-in MQTT broker |
 | `crates/enbygg-demo` | Demo lights, switch, sensors, person and `notify.phone`; the reference integration |

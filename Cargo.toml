@@ -15,7 +15,7 @@ enbygg-demo = { path = "crates/enbygg-demo" }
 enbygg-mqtt = { path = "crates/enbygg-mqtt" }
 enbygg-mqtt-broker = { path = "crates/enbygg-mqtt-broker" }
 enbygg-plugin = { path = "crates/enbygg-plugin" }
-enbygg-plugin-mqtt = { path = "plugins/mqtt" }
+enbygg-plugin-zigbee2mqtt = { path = "plugins/zigbee2mqtt" }
 enbygg-plugin-host = { path = "crates/enbygg-plugin-host" }
 enbygg-plugin-dirigera = { path = "plugins/dirigera" }
 enbygg-plugin-p1 = { path = "plugins/p1" }
@@ -28,7 +28,6 @@ base64 = "0.22"
 bcrypt = "0.17"
 getrandom = "0.3"
 jiff = "0.2"
-minijinja = { version = "2", features = ["json"] }
 parking_lot = "0.12"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }

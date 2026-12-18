@@ -593,7 +593,7 @@ impl FakeZ2m {
     }
 }
 
-async fn mqtt_scenario(factory: Arc<dyn Factory>) {
+async fn zigbee2mqtt_scenario(factory: Arc<dyn Factory>) {
     let broker = enbygg_mqtt_broker::Broker::start(enbygg_mqtt_broker::Config {
         listen: "127.0.0.1:0".parse().unwrap(),
         users: [
@@ -607,29 +607,26 @@ async fn mqtt_scenario(factory: Arc<dyn Factory>) {
     .unwrap();
     let port = broker.local_addr().port();
 
-    // Zigbee2MQTT was there first: its discovery configs are retained.
+    // Zigbee2MQTT was there first: its device list is retained.
     let mut z2m = FakeZ2m::connect(port).await;
-    let device = json!({"identifiers": ["zigbee2mqtt_0x0b57"], "name": "Kitchen bulb", "manufacturer": "IKEA", "model": "LED1836G9"});
-    let avail =
-        json!([{"topic": "zigbee2mqtt/bridge/state", "value_template": "{{ value_json.state }}"}]);
+    let bulb = json!({"ieee_address": "0x0b57", "type": "Router", "friendly_name": "Kitchen bulb",
+        "interview_completed": true, "supported": true,
+        "definition": {"vendor": "IKEA", "model": "LED1836G9", "description": "TRADFRI bulb",
+            "exposes": [
+                {"type": "light", "features": [
+                    {"type": "binary", "name": "state", "property": "state", "access": 7,
+                     "value_on": "ON", "value_off": "OFF"},
+                    {"type": "numeric", "name": "brightness", "property": "brightness",
+                     "access": 7, "value_min": 0, "value_max": 254}]},
+                {"type": "numeric", "name": "power", "property": "power", "access": 1, "unit": "W"}]}});
+    let leak = json!({"ieee_address": "0x0c01", "type": "EndDevice", "friendly_name": "Badrum/Leak",
+        "interview_completed": true, "supported": true,
+        "definition": {"vendor": "Aqara", "model": "SJCGQ11LM", "description": "Water leak sensor",
+            "exposes": [{"type": "binary", "name": "water_leak", "property": "water_leak",
+                         "access": 1, "value_on": true, "value_off": false}]}});
     z2m.publish(
-        "homeassistant/light/0x0b57/light/config",
-        &json!({"availability": avail, "brightness": true, "brightness_scale": 254,
-                "command_topic": "zigbee2mqtt/Kitchen bulb/set", "device": device, "name": null,
-                "schema": "json", "state_topic": "zigbee2mqtt/Kitchen bulb",
-                "supported_color_modes": ["color_temp"], "min_mireds": 250, "max_mireds": 454,
-                "unique_id": "0x0b57_light_zigbee2mqtt"})
-        .to_string(),
-        true,
-    )
-    .await;
-    z2m.publish(
-        "homeassistant/sensor/0x0b57/power/config",
-        &json!({"availability": avail, "device": device, "device_class": "power",
-                "unit_of_measurement": "W", "state_class": "measurement",
-                "state_topic": "zigbee2mqtt/Kitchen bulb", "unique_id": "0x0b57_power_zigbee2mqtt",
-                "value_template": "{{ value_json.power }}"})
-        .to_string(),
+        "zigbee2mqtt/bridge/devices",
+        &json!([bulb, leak]).to_string(),
         true,
     )
     .await;
@@ -647,7 +644,7 @@ async fn mqtt_scenario(factory: Arc<dyn Factory>) {
     start(
         &hass,
         spec(
-            "mqtt",
+            "zigbee2mqtt",
             factory,
             json!({"port": port, "username": "enbygg", "password": "enbygg-secret"}),
         ),
@@ -663,6 +660,11 @@ async fn mqtt_scenario(factory: Arc<dyn Factory>) {
         .get(entry.device_id.as_deref().unwrap())
         .unwrap();
     assert_eq!(dev.manufacturer.as_deref(), Some("IKEA"));
+    z2m.publish("zigbee2mqtt/Badrum/Leak", r#"{"water_leak":true}"#, true)
+        .await;
+    until(&hass, "binary_sensor.leak_water_leak", "on").await;
+    let s = hass.states().get("binary_sensor.leak_water_leak").unwrap();
+    assert_eq!(s.attributes["device_class"], json!("moisture"));
 
     // Turning it on from enbygg reaches Zigbee2MQTT as a JSON command.
     let mut data = serde_json::Map::new();
@@ -697,9 +699,13 @@ async fn mqtt_scenario(factory: Arc<dyn Factory>) {
         .await;
     until(&hass, "sensor.kitchen_bulb_power", "6.1").await;
 
-    // The bulb is removed from Zigbee2MQTT: the light goes, the power sensor stays.
-    z2m.publish("homeassistant/light/0x0b57/light/config", "", true)
-        .await;
+    // The bulb is removed from Zigbee2MQTT: its entities go, the leak sensor stays.
+    z2m.publish(
+        "zigbee2mqtt/bridge/devices",
+        &json!([leak]).to_string(),
+        true,
+    )
+    .await;
     for _ in 0..500 {
         if hass.states().get("light.kitchen_bulb").is_none() {
             break;
@@ -708,19 +714,20 @@ async fn mqtt_scenario(factory: Arc<dyn Factory>) {
     }
     assert!(hass.states().get("light.kitchen_bulb").is_none());
     assert!(hass.entities().get("light.kitchen_bulb").is_none());
-    assert!(hass.states().get("sensor.kitchen_bulb_power").is_some());
+    assert!(hass.states().get("sensor.kitchen_bulb_power").is_none());
+    assert!(hass.states().get("binary_sensor.leak_water_leak").is_some());
 }
 
 #[tokio::test]
-async fn mqtt_native_discovers_zigbee2mqtt_devices() {
-    mqtt_scenario(native::<enbygg_plugin_mqtt::Mqtt>()).await;
+async fn zigbee2mqtt_native_reads_the_device_list() {
+    zigbee2mqtt_scenario(native::<enbygg_plugin_zigbee2mqtt::Zigbee2Mqtt>()).await;
 }
 
 #[cfg(feature = "wasm")]
 #[tokio::test]
-async fn mqtt_wasm_discovers_zigbee2mqtt_devices() {
+async fn zigbee2mqtt_wasm_reads_the_device_list() {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target/wasm32-unknown-unknown/wasm/enbygg_plugin_mqtt.wasm");
+        .join("../../target/wasm32-unknown-unknown/wasm/enbygg_plugin_zigbee2mqtt.wasm");
     let Ok(bytes) = std::fs::read(&path) else {
         eprintln!(
             "SKIPPED: {} not built (scripts/build-plugins.sh)",
@@ -729,6 +736,6 @@ async fn mqtt_wasm_discovers_zigbee2mqtt_devices() {
         return;
     };
     let wasm = enbygg_plugin_host::Wasm::load(&bytes).unwrap();
-    assert_eq!(wasm.manifest().id, "mqtt");
-    mqtt_scenario(Arc::new(wasm)).await;
+    assert_eq!(wasm.manifest().id, "zigbee2mqtt");
+    zigbee2mqtt_scenario(Arc::new(wasm)).await;
 }

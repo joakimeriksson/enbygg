@@ -1,6 +1,6 @@
 [package]
-name = "enbygg-plugin-mqtt"
-description = "enbygg plugin: MQTT devices that announce themselves with Home Assistant discovery (Zigbee2MQTT, ESPHome, Tasmota, Shelly, …)"
+name = "enbygg-plugin-zigbee2mqtt"
+description = "enbygg plugin: Zigbee devices through Zigbee2MQTT, read from its own device list"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,7 +12,6 @@ crate-type = ["rlib", "cdylib"]
 [dependencies]
 enbygg-mqtt.workspace = true
 enbygg-plugin.workspace = true
-minijinja = { workspace = true, features = ["loader"] }
 serde_json.workspace = true
 
 # Like the SDK: the WebAssembly export glue needs `unsafe`, so "deny" rather than "forbid".
