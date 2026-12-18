@@ -87,7 +87,6 @@ Python integrations in-process.
 | `enbygg-demo` | Demo entities (lights, switch, sensors) | M0 |
 | `enbygg` | The binary: config, CLI, wiring | M0 |
 | `enbygg-rules`, `enbygg-rules-dsl` | Rules engine with IEC 61131-3 Structured Text, and the rules DSL (§7) | M1 (done) |
-| `enbygg-rules-ha` | HA `automations.yaml` import (§7) | M2 |
 | `plugins/mqtt`, `enbygg-mqtt`, `enbygg-mqtt-broker` | MQTT discovery (Zigbee2MQTT, ESPHome, Tasmota, …) as a plugin, the protocol without I/O, and a built-in broker | M1 (done) |
 | `enbygg-plugin` | Plugin SDK: events, actions, typed entities, test harness, WebAssembly export (§6) | done |
 | `enbygg-plugin-host` | Runs plugins natively or in wasmi; manifest-checked network, pinned TLS, supervision (§6) | done |
@@ -312,7 +311,7 @@ be shown as the ST program it runs.
 ```
  rules DSL (.rules) ──► translated to ST ─┐
  IEC 61131-3 ST (.st) ────────────────────┼──► ST compiler ──► bytecode ──► engine
- UI builder / plain English / HA YAML ────┘   (typed,          (per program   (event-driven,
+ UI builder / plain English ──────────────┘   (typed,          (per program   (event-driven,
    (later: all emit ST or DSL)                 checked)         instance)      IEC tasks)
 ```
 
@@ -470,9 +469,11 @@ and off and trigger them.
 4. **Plain English, optional:** *"turn on the hallway light when there's motion after sunset, off 5
    minutes later"* becomes DSL text through a language model, local or via an API. It is shown for
    review before saving, and is off by default.
-5. **HA `automations.yaml` import:** for migration. Triggers, conditions and actions translate to
-   ST. Templates are supported where the template subset can be compiled; anything else is
-   reported, never silently dropped.
+
+**Not planned: importing HA's `automations.yaml`.** enbygg's rules are meant to be easier than
+HA's, not a copy of them; moving a home over means rewriting its rules in the DSL, which is the
+point. The two text languages are the DSL, for everyone, and Structured Text, as the alternative
+for PLC-style programs.
 
 Rules are exposed as `automation.*` entities, so the HA frontend can switch them on and off and
 trigger them. Saving a rule file recompiles and swaps that program live. Its function blocks keep
@@ -484,7 +485,6 @@ their state when the variable still exists with the same type, as a PLC online c
 |---|---|
 | `enbygg-rules` | ST parser and compiler, bytecode VM, standard function blocks, engine and IEC tasks, runner (files, live reload, `automation.*` entities, RETAIN) |
 | `enbygg-rules-dsl` | The rules DSL: parser, name resolution, translation to ST |
-| `enbygg-rules-ha` | HA `automations.yaml` import (M2) |
 
 ## 8. Ease of use
 
@@ -492,7 +492,7 @@ their state when the variable still exists with the same type, as a PLC online c
 - **Nothing needs a restart.** Config, automations and integrations reload live (M1+).
 - **Safe mode:** `--safe-mode` starts with no integrations.
 - **Errors name the file, line and key**, and appear in the UI as repairs.
-- **Import from HA (M3):** `.storage` registries; `automations.yaml` through the rules engine (§7).
+- **Import from HA (M3):** `.storage` registries (entities, devices, areas). Not automations (§7).
 - **Upgrades can be rolled back:** the previous binary is kept next to the current one.
 
 ## 9. Compatibility and testing
@@ -532,7 +532,7 @@ Pick wasmi unless it misses the tiny budget by more than 2 MiB or its call overh
 |---|---|---|
 | **M0** | Kernel, HA API, auth, demo integration | The official frontend logs in, shows demo entities and toggles them; unit tests pass |
 | **M1** | Persistence of registries (done), rules engine with Structured Text and the rules DSL (done), live monitoring, MQTT discovery and Zigbee2MQTT (done: plugin and built-in broker), differential test harness | A real Zigbee2MQTT home runs on a Pi with DSL rules; replay tests in CI |
-| **M2** | HA YAML import, UI rule builder and online-monitoring view; plugin SDK, WASM plugin host (wasmi) and capability manifest (done), process plugins | An unmodified ST program and an imported HA automation run; a sandboxed WASM integration controls a real device |
+| **M2** | UI rule builder and online-monitoring view; plugin SDK, WASM plugin host (wasmi) and capability manifest (done), process plugins | An unmodified ST program runs; a DSL rule written in the UI builder runs; a sandboxed WASM integration controls a real device |
 | **M3** | ESPHome, Matter, recorder and history, HA import, plain-English rules | Daily driver for a typical home |
 
 ## 12. Open questions
