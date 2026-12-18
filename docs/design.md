@@ -117,9 +117,15 @@ compiles only what it uses.
   runtime by any component or plugin, with a JSON description for `get_services`. A call fires
   `call_service`, then runs the handler **in its own task**, so a panic becomes a service error instead
   of a crash (release builds use `panic = "unwind"`).
-- **Entity registry.** Maps `(platform, unique_id)` to a stable `entity_id`, and holds user overrides
-  (name, icon, area). It feeds `config/entity_registry/*`. It is in memory in M0 and persisted in HA's
-  `.storage` format in M1.
+- **Registries (done).** The entity registry maps `(platform, unique_id)` to a stable `entity_id`
+  and holds user overrides (name, icon, device class, area, hidden, disabled). Device and area
+  registries sit beside it: an integration describes a device with its entities, and a device's
+  suggested room becomes an area. All three are saved in HA's `.storage` format and versions
+  (`core.entity_registry`, `core.device_registry`, `core.area_registry`), written a second after
+  changes settle and on shutdown, so HA could read them too. Registered entities nobody provides
+  yet show as `unavailable` with `restored: true`, as in HA. Service calls expand `area_id` and
+  `device_id` targets; rules resolve names with area words. They feed `config/entity_registry/*`,
+  `config/device_registry/*` and `config/area_registry/*`.
 - **Extensions.** A type-keyed map, so optional components keep their own state without the kernel
   knowing about them. This avoids lean-home's one big `App` object.
 
@@ -525,7 +531,7 @@ Pick wasmi unless it misses the tiny budget by more than 2 MiB or its call overh
 | | Scope | Done when |
 |---|---|---|
 | **M0** | Kernel, HA API, auth, demo integration | The official frontend logs in, shows demo entities and toggles them; unit tests pass |
-| **M1** | Persistence, rules engine with Structured Text and the rules DSL (done), live monitoring, MQTT discovery and Zigbee2MQTT, differential test harness | A real Zigbee2MQTT home runs on a Pi with DSL rules; replay tests in CI |
+| **M1** | Persistence of registries (done), rules engine with Structured Text and the rules DSL (done), live monitoring, MQTT discovery and Zigbee2MQTT, differential test harness | A real Zigbee2MQTT home runs on a Pi with DSL rules; replay tests in CI |
 | **M2** | HA YAML import, UI rule builder and online-monitoring view; plugin SDK, WASM plugin host (wasmi) and capability manifest (done), process plugins | An unmodified ST program and an imported HA automation run; a sandboxed WASM integration controls a real device |
 | **M3** | ESPHome, Matter, recorder and history, HA import, plain-English rules | Daily driver for a typical home |
 

@@ -470,6 +470,13 @@ impl Runner {
                         .and_then(Json::as_str)
                         .map(str::to_string),
                     state: s.state.clone(),
+                    area: self
+                        .hass
+                        .entities()
+                        .get(s.entity_id.as_str())
+                        .and_then(|e| self.hass.area_of(&e))
+                        .and_then(|a| self.hass.areas().get(&a))
+                        .map(|a| a.name),
                 })
                 .collect(),
         }

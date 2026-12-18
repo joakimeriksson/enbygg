@@ -350,6 +350,8 @@ async fn run(args: Args) -> Result<(), String> {
     let config = load_config(&config_dir)?;
 
     let hass = Hass::new(config.core.clone());
+    // Before any integration: entities keep their ids, names and areas from last time.
+    hass.enable_storage(enbygg_core::storage::Store::new(&config_dir));
     enbygg_core::domains::setup(&hass);
     if args.safe_mode {
         tracing::warn!("safe mode: no integrations loaded");
@@ -405,14 +407,37 @@ async fn run(args: Args) -> Result<(), String> {
         }
     };
 
-    let state = AppState::new(hass, auth, &config_dir, frontend);
+    let state = AppState::new(hass.clone(), auth, &config_dir, frontend);
     let addr = SocketAddr::new(config.http.bind, args.port.unwrap_or(config.http.port));
-    enbygg_ha_api::serve(state, addr, async {
+    let served = enbygg_ha_api::serve(state, addr, shutdown_signal())
+        .await
+        .map_err(|e| format!("HTTP server on {addr}: {e}"));
+    hass.flush();
+    served
+}
+
+/// Ctrl-C, or SIGTERM from systemd or Docker.
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        match signal(SignalKind::terminate()) {
+            Ok(mut term) => {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {}
+                    _ = term.recv() => {}
+                }
+            }
+            Err(_) => {
+                let _ = tokio::signal::ctrl_c().await;
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
         let _ = tokio::signal::ctrl_c().await;
-        tracing::info!("shutting down");
-    })
-    .await
-    .map_err(|e| format!("HTTP server on {addr}: {e}"))
+    }
+    tracing::info!("shutting down");
 }
 
 fn main() -> ExitCode {

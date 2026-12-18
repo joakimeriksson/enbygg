@@ -16,7 +16,7 @@ use enbygg_core::domains::sensor::{
 };
 use enbygg_core::domains::switch::{self, Switch, SwitchHandle};
 use enbygg_core::registry::EntityCategory;
-use enbygg_core::{EntityHandle, EntityInfo, Hass, ServiceError, async_trait};
+use enbygg_core::{DeviceInfo, EntityHandle, EntityInfo, Hass, ServiceError, async_trait};
 use enbygg_plugin::entity::{Command, EntityDesc, EntityState, Kind, StateClass};
 use enbygg_plugin::{Action, Envelope, ErrorKind, Event, Json, Level, Manifest, Tls};
 use futures_util::{SinkExt, StreamExt};
@@ -544,6 +544,17 @@ impl Runner {
         }
         if desc.diagnostic {
             info = info.category(EntityCategory::Diagnostic);
+        }
+        if let Some(d) = &desc.device {
+            let mut dev =
+                DeviceInfo::new(&self.manifest.id, &format!("{}:{}", self.instance, d.key))
+                    .name(&d.name);
+            dev.manufacturer.clone_from(&d.manufacturer);
+            dev.model.clone_from(&d.model);
+            dev.sw_version.clone_from(&d.sw_version);
+            dev.serial_number.clone_from(&d.serial_number);
+            dev.suggested_area.clone_from(&d.room);
+            info = info.device(dev);
         }
         let hass = self.hass.clone();
         let proxy = || PluginEntity {

@@ -185,15 +185,17 @@ impl StateMachine {
         let now = Timestamp::now();
         let mut states = self.states.write();
         let old = states.get(&entity_id).cloned();
-        if let Some(o) = &old {
-            if !force_update && o.state == state && *o.attributes == attributes {
-                let reported = State {
-                    last_reported: now,
-                    ..(**o).clone()
-                };
-                states.insert(entity_id, Arc::new(reported));
-                return Ok(None);
-            }
+        if let Some(o) = &old
+            && !force_update
+            && o.state == state
+            && *o.attributes == attributes
+        {
+            let reported = State {
+                last_reported: now,
+                ..(**o).clone()
+            };
+            states.insert(entity_id, Arc::new(reported));
+            return Ok(None);
         }
         let last_changed = match &old {
             Some(o) if o.state == state => o.last_changed,

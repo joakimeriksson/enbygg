@@ -9,7 +9,7 @@ use enbygg_core::domains::sensor::{self, SensorSpec, SensorValue, StateClass};
 use enbygg_core::domains::switch::{self, Switch, SwitchHandle};
 use enbygg_core::entity_id::InvalidEntityId;
 use enbygg_core::ids::random_f64;
-use enbygg_core::{EntityHandle, EntityInfo, Hass, ServiceError, async_trait};
+use enbygg_core::{DeviceInfo, EntityHandle, EntityInfo, Hass, ServiceError, async_trait};
 use parking_lot::Mutex;
 
 pub const PLATFORM: &str = "demo";
@@ -80,10 +80,21 @@ impl Switch for DemoSwitch {
 /// Add the demo entities and start their background updates.
 pub fn setup(hass: &Hass) -> Result<(), InvalidEntityId> {
     let info = |id: &str, name: &str| EntityInfo::new(PLATFORM, id).name(name);
+    let device = |id: &str, name: &str, room: &str| {
+        DeviceInfo::new(PLATFORM, id)
+            .name(name)
+            .manufacturer("enbygg")
+            .model("Demo device")
+            .suggested_area(room)
+    };
 
     light::add(
         hass,
-        info("light_kitchen", "Kitchen Ceiling"),
+        info("light_kitchen", "Kitchen Ceiling").device(device(
+            "light_kitchen",
+            "Kitchen Ceiling",
+            "Kitchen",
+        )),
         LightFeatures::color_temp(2200, 6500),
         |h| {
             DemoLight::new(
@@ -99,7 +110,11 @@ pub fn setup(hass: &Hass) -> Result<(), InvalidEntityId> {
     )?;
     light::add(
         hass,
-        info("light_living", "Living Room Lamp"),
+        info("light_living", "Living Room Lamp").device(device(
+            "light_living",
+            "Living Room Lamp",
+            "Living Room",
+        )),
         LightFeatures::brightness(),
         |h| {
             DemoLight::new(
@@ -114,7 +129,7 @@ pub fn setup(hass: &Hass) -> Result<(), InvalidEntityId> {
     )?;
     light::add(
         hass,
-        info("light_hall", "Hallway"),
+        info("light_hall", "Hallway").device(device("light_hall", "Hallway", "Hallway")),
         LightFeatures::onoff(),
         |h| {
             DemoLight::new(
@@ -128,7 +143,9 @@ pub fn setup(hass: &Hass) -> Result<(), InvalidEntityId> {
     )?;
     switch::add(
         hass,
-        info("switch_coffee", "Coffee Maker").icon("mdi:coffee-maker"),
+        info("switch_coffee", "Coffee Maker")
+            .device(device("switch_coffee", "Coffee Maker", "Kitchen"))
+            .icon("mdi:coffee-maker"),
         |h| {
             h.update(Some(false));
             Arc::new(DemoSwitch { handle: h })
@@ -146,7 +163,13 @@ pub fn setup(hass: &Hass) -> Result<(), InvalidEntityId> {
     )?;
     let humidity = sensor::add(
         hass,
-        info("sensor_living_humidity", "Living Room Humidity").device_class("humidity"),
+        info("sensor_living_humidity", "Living Room Humidity")
+            .device(device(
+                "sensor_living_humidity",
+                "Living Room Humidity",
+                "Living Room",
+            ))
+            .device_class("humidity"),
         SensorSpec {
             unit_of_measurement: Some("%".into()),
             state_class: Some(StateClass::Measurement),
@@ -155,12 +178,16 @@ pub fn setup(hass: &Hass) -> Result<(), InvalidEntityId> {
     )?;
     let door = sensor::add_binary(
         hass,
-        info("binary_front_door", "Front Door").device_class("door"),
+        info("binary_front_door", "Front Door")
+            .device(device("binary_front_door", "Front Door", "Hallway"))
+            .device_class("door"),
     )?;
 
     let motion = sensor::add_binary(
         hass,
-        info("binary_hall_motion", "Hallway Motion").device_class("motion"),
+        info("binary_hall_motion", "Hallway Motion")
+            .device(device("binary_hall_motion", "Hallway Motion", "Hallway"))
+            .device_class("motion"),
     )?;
     motion.set(Some(false));
     // A household member, so rules can use `nobody home`.

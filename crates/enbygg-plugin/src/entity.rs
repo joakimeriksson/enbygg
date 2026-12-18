@@ -15,6 +15,62 @@ pub struct EntityDesc {
     /// Shown under the device's diagnostics, not on dashboards (battery, signal, …).
     #[serde(default)]
     pub diagnostic: bool,
+    /// The device this entity belongs to. Entities with the same device key are grouped.
+    #[serde(default)]
+    pub device: Option<DeviceDesc>,
+}
+
+/// A physical device. `key` is the plugin's own stable id for it; `room` is where the device
+/// says it is (a hub's room name), and becomes the device's area when it is first seen.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct DeviceDesc {
+    pub key: String,
+    pub name: String,
+    #[serde(default)]
+    pub manufacturer: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub sw_version: Option<String>,
+    #[serde(default)]
+    pub serial_number: Option<String>,
+    #[serde(default)]
+    pub room: Option<String>,
+}
+
+impl DeviceDesc {
+    pub fn new(key: &str, name: &str) -> Self {
+        Self {
+            key: key.into(),
+            name: name.into(),
+            ..Default::default()
+        }
+    }
+
+    pub fn manufacturer(mut self, v: &str) -> Self {
+        self.manufacturer = Some(v.into());
+        self
+    }
+
+    pub fn model(mut self, v: &str) -> Self {
+        self.model = Some(v.into());
+        self
+    }
+
+    pub fn sw_version(mut self, v: &str) -> Self {
+        self.sw_version = Some(v.into());
+        self
+    }
+
+    pub fn serial_number(mut self, v: &str) -> Self {
+        self.serial_number = Some(v.into());
+        self
+    }
+
+    pub fn room(mut self, v: &str) -> Self {
+        self.room = Some(v.into());
+        self
+    }
 }
 
 impl EntityDesc {
@@ -25,7 +81,13 @@ impl EntityDesc {
             kind,
             icon: None,
             diagnostic: false,
+            device: None,
         }
+    }
+
+    pub fn device(mut self, device: DeviceDesc) -> Self {
+        self.device = Some(device);
+        self
     }
 
     pub fn icon(mut self, icon: &str) -> Self {

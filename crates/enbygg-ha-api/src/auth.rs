@@ -270,10 +270,10 @@ impl Auth {
         if client_id.is_empty() {
             return Err(AuthError::InvalidRequest("Invalid client id"));
         }
-        if let Some(r) = redirect_uri {
-            if !redirect_allowed(client_id, r) {
-                return Err(AuthError::InvalidRequest("Invalid redirect URI"));
-            }
+        if let Some(r) = redirect_uri
+            && !redirect_allowed(client_id, r)
+        {
+            return Err(AuthError::InvalidRequest("Invalid redirect URI"));
         }
         let flow_id = random_hex(16);
         let mut flows = self.flows.lock();

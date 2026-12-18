@@ -12,6 +12,7 @@
 //! ```
 
 use enbygg_plugin::EntityState;
+use enbygg_plugin::entity::DeviceDesc;
 use serde_json::{Map, Value};
 
 /// What a light can do: dimmable, and the colour temperature range in kelvin.
@@ -152,6 +153,23 @@ pub fn name(device: &Value) -> String {
 
 pub fn room(device: &Value) -> Option<&str> {
     device.get("room")?.get("name")?.as_str()
+}
+
+/// The device for enbygg's device registry: name, IKEA's model and firmware, and its room.
+pub fn device(id: &str, device: &Value) -> DeviceDesc {
+    let text = |key: &str| {
+        attr(device, key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    };
+    let mut d = DeviceDesc::new(id, &name(device));
+    d.manufacturer = Some(text("manufacturer").unwrap_or("IKEA of Sweden").to_string());
+    d.model = text("model").map(str::to_string);
+    d.sw_version = text("firmwareVersion").map(str::to_string);
+    d.serial_number = text("serialNumber").map(str::to_string);
+    d.room = room(device).map(str::to_string);
+    d
 }
 
 fn can_receive(device: &Value, cap: &str) -> bool {

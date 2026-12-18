@@ -23,7 +23,7 @@ pub mod dsmr;
 
 use std::collections::BTreeSet;
 
-use enbygg_plugin::entity::{self, EntityDesc, StateClass};
+use enbygg_plugin::entity::{self, DeviceDesc, EntityDesc, StateClass};
 use enbygg_plugin::{Ctx, Event, Manifest, Plugin, config_str};
 
 use dsmr::{Crc, Line, Reader, Telegram};
@@ -310,6 +310,24 @@ const DEFS: &[Def] = &[
     ),
 ];
 
+/// The maker behind a DSMR/IEC 62056-21 flag id (the first three letters of the header).
+fn manufacturer(code: &str) -> &str {
+    match code.to_ascii_uppercase().as_str() {
+        "ISK" => "Iskraemeco",
+        "KFM" => "Kaifa",
+        "ELL" | "ELS" => "Elster",
+        "LGF" | "LGZ" => "Landis+Gyr",
+        "KAM" => "Kamstrup",
+        "AUX" => "Ningbo Sanxing",
+        "SAG" | "EST" => "Sagemcom",
+        "XMX" => "Xemex",
+        "ADN" | "AIE" => "Aidon",
+        "ZTE" => "ZTE",
+        "FLU" => "Fluvius",
+        _ => code,
+    }
+}
+
 /// HA's spelling of the units meters send.
 fn unit(u: &str) -> String {
     match u {
@@ -419,6 +437,25 @@ impl P1 {
         self.backoff_ms = (self.backoff_ms * 2).min(MAX_BACKOFF_MS);
     }
 
+    /// The meter, from its identification line (`/ISk5\2MT382-1000`: maker `ISk`, model
+    /// `MT382-1000`).
+    fn device(&self) -> DeviceDesc {
+        let mut d = DeviceDesc::new("meter", &self.name("Electricity meter"));
+        let header = self.meter.as_str();
+        if let Some(code) = header.get(0..3) {
+            d.manufacturer = Some(manufacturer(code).to_string());
+        }
+        let model = header.get(4..).unwrap_or_default();
+        let model = model
+            .strip_prefix('\\')
+            .map_or(model, |m| m.get(1..).unwrap_or_default())
+            .trim();
+        if !model.is_empty() {
+            d.model = Some(model.to_string());
+        }
+        d
+    }
+
     fn name(&self, name: &str) -> String {
         if self.prefix.trim().is_empty() {
             name.to_string()
@@ -432,7 +469,7 @@ impl P1 {
         if self.added.contains(key) {
             return;
         }
-        let d = desc(self);
+        let d = desc(self).device(self.device());
         self.added.insert(key.to_string());
         ctx.add_entity(d);
     }
@@ -477,6 +514,9 @@ impl P1 {
         }
         self.last_telegram_ms = ctx.now_ms();
         self.backoff_ms = 1_000;
+        if self.meter.is_empty() {
+            self.meter = t.header.clone();
+        }
         self.telegrams += 1;
 
         for d in DEFS {
@@ -516,7 +556,6 @@ impl P1 {
         self.sub_meters(t, ctx);
 
         if self.telegrams == 1 {
-            self.meter = t.header.clone();
             ctx.info(format!(
                 "reading meter {} ({} sensors, checksum {})",
                 self.meter,

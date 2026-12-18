@@ -1317,9 +1317,13 @@ fn resolve<'w>(world: &'w World, p: &Phrase, want: Want) -> Result<&'w WorldEnti
         if let Some(c) = e.device_class.as_deref() {
             extra.extend_from_slice(class_words(c));
         }
-        let all_match = wanted
-            .iter()
-            .all(|w| name_words.iter().any(|x| x == w) || extra.contains(&w.as_str()));
+        // The area's words count too: "kitchen light" is the light in the Kitchen.
+        let area_words = words_of(e.area.as_deref().unwrap_or_default());
+        let all_match = wanted.iter().all(|w| {
+            name_words.iter().any(|x| x == w)
+                || extra.contains(&w.as_str())
+                || area_words.contains(w)
+        });
         if !all_match {
             continue;
         }

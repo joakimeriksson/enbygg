@@ -7,18 +7,25 @@ use std::sync::Arc;
 use parking_lot::{Mutex, RwLock};
 use serde_json::{Value, json};
 
+use tokio::sync::Notify;
+
+use crate::areas::{Area, AreaError, AreaPatch, AreaRegistry};
 use crate::bus::{
-    EVENT_CALL_SERVICE, EVENT_COMPONENT_LOADED, EVENT_CORE_CONFIG_UPDATED,
+    EVENT_AREA_REGISTRY_UPDATED, EVENT_CALL_SERVICE, EVENT_COMPONENT_LOADED,
+    EVENT_CORE_CONFIG_UPDATED, EVENT_DEVICE_REGISTRY_UPDATED, EVENT_ENTITY_REGISTRY_UPDATED,
     EVENT_SERVICE_REGISTERED, EventBus,
 };
 use crate::config::CoreConfig;
 use crate::context::Context;
-use crate::registry::EntityRegistry;
+use crate::devices::{Device, DeviceInfo, DevicePatch, DeviceRegistry};
+use crate::registry::{EntityEntry, EntityPatch, EntityRegistry};
 use crate::service::{
     Handler, Service, ServiceCall, ServiceData, ServiceError, ServiceRegistry, ServiceResult,
     SupportsResponse,
 };
 use crate::state::StateMachine;
+use crate::state::{Attributes, STATE_UNAVAILABLE};
+use crate::storage::Store;
 
 /// Cheap to clone; all clones share one kernel.
 #[derive(Clone)]
@@ -29,6 +36,11 @@ struct Inner {
     states: StateMachine,
     services: ServiceRegistry,
     entities: EntityRegistry,
+    areas: AreaRegistry,
+    devices: DeviceRegistry,
+    /// Set by [`Hass::enable_storage`]; registries are kept in memory only without it.
+    store: Mutex<Option<Store>>,
+    save_wake: Arc<Notify>,
     config: RwLock<CoreConfig>,
     components: RwLock<BTreeSet<String>>,
     extensions: Mutex<HashMap<TypeId, Arc<dyn Any + Send + Sync>>>,
@@ -37,11 +49,16 @@ struct Inner {
 impl Hass {
     pub fn new(config: CoreConfig) -> Self {
         let bus = EventBus::default();
+        let wake = Arc::new(Notify::new());
         Self(Arc::new(Inner {
             states: StateMachine::new(bus.clone()),
             bus,
             services: ServiceRegistry::default(),
-            entities: EntityRegistry::default(),
+            entities: EntityRegistry::new(wake.clone()),
+            areas: AreaRegistry::new(wake.clone()),
+            devices: DeviceRegistry::new(wake.clone()),
+            store: Mutex::new(None),
+            save_wake: wake,
             config: RwLock::new(config),
             components: RwLock::new(BTreeSet::new()),
             extensions: Mutex::new(HashMap::new()),
@@ -62,6 +79,273 @@ impl Hass {
 
     pub fn entities(&self) -> &EntityRegistry {
         &self.0.entities
+    }
+
+    pub fn areas(&self) -> &AreaRegistry {
+        &self.0.areas
+    }
+
+    pub fn devices(&self) -> &DeviceRegistry {
+        &self.0.devices
+    }
+
+    /// Load the registries from `store` and keep them saved there: changes are written about
+    /// a second after they settle, and by [`Hass::flush`]. Call before integrations start.
+    /// Entities that are registered but not (yet) provided show as `unavailable`, as in HA, so
+    /// dashboards and rules see them from the start.
+    pub fn enable_storage(&self, store: Store) {
+        if let Some(d) = store.load(crate::registry::STORAGE_KEY) {
+            self.0.entities.load(&d);
+        }
+        if let Some(d) = store.load(crate::areas::STORAGE_KEY) {
+            self.0.areas.load(&d);
+        }
+        if let Some(d) = store.load(crate::devices::STORAGE_KEY) {
+            self.0.devices.load(&d);
+        }
+        *self.0.store.lock() = Some(store);
+        for e in self.entities().list() {
+            if !e.disabled && self.states().get(e.entity_id.as_str()).is_none() {
+                self.write_restored(&e);
+            }
+        }
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            let hass = self.clone();
+            rt.spawn(async move {
+                loop {
+                    hass.0.save_wake.notified().await;
+                    // Let a burst of changes (integrations starting) settle.
+                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                    hass.flush();
+                }
+            });
+        }
+    }
+
+    /// Write every registry with unsaved changes now.
+    pub fn flush(&self) {
+        let Some(store) = self.0.store.lock().clone() else {
+            return;
+        };
+        let save = |key: &str, (v, m, data): (u32, u32, Value)| {
+            if let Err(e) = store.save_versioned(key, v, m, &data) {
+                tracing::error!("cannot save {key}: {e}");
+            }
+        };
+        if self.0.entities.dirty.take() {
+            save(crate::registry::STORAGE_KEY, self.0.entities.storage());
+        }
+        if self.0.areas.dirty.take() {
+            save(crate::areas::STORAGE_KEY, self.0.areas.storage());
+        }
+        if self.0.devices.dirty.take() {
+            save(crate::devices::STORAGE_KEY, self.0.devices.storage());
+        }
+    }
+
+    /// `unavailable` with what the registry knows (`restored: true`), for an entity no
+    /// integration provides right now.
+    fn write_restored(&self, e: &EntityEntry) {
+        let mut a = Attributes::new();
+        a.insert("restored".into(), true.into());
+        if let Some(n) = e.display_name() {
+            a.insert("friendly_name".into(), n.into());
+        }
+        if let Some(i) = e.effective_icon() {
+            a.insert("icon".into(), i.into());
+        }
+        if let Some(d) = e.effective_device_class() {
+            a.insert("device_class".into(), d.into());
+        }
+        let _ = self.states().set(
+            e.entity_id.clone(),
+            STATE_UNAVAILABLE,
+            a,
+            false,
+            Context::default(),
+        );
+    }
+
+    pub(crate) fn fire_registry(&self, event: &str, data: Value) {
+        self.bus().fire_json(event, data, Context::default());
+    }
+
+    /// Register (or find) a device and return its id; a suggested room becomes an area.
+    pub fn register_device(&self, info: &DeviceInfo) -> String {
+        let (device, new) = self.0.devices.get_or_create(info, |room| {
+            let existed = self.areas().find(room).is_some();
+            let area = self.areas().get_or_create(room).ok()?;
+            if !existed {
+                self.fire_registry(
+                    EVENT_AREA_REGISTRY_UPDATED,
+                    json!({"action": "create", "area_id": area.area_id}),
+                );
+            }
+            Some(area.area_id)
+        });
+        if new {
+            self.fire_registry(
+                EVENT_DEVICE_REGISTRY_UPDATED,
+                json!({"action": "create", "device_id": device.id}),
+            );
+        }
+        device.id
+    }
+
+    /// A user's change to an entity (`config/entity_registry/update`). The current state is
+    /// rewritten at once with the new name and icon; a disabled entity's state is removed.
+    /// The bool is true when the change needs a restart to show (enabling an entity).
+    pub fn update_entity(
+        &self,
+        entity_id: &str,
+        patch: EntityPatch,
+    ) -> Option<(EntityEntry, bool)> {
+        let (entry, changes) = self.0.entities.update(entity_id, patch)?;
+        if changes.is_empty() {
+            return Some((entry, false));
+        }
+        let enabled = changes.contains_key("disabled_by") && !entry.disabled;
+        self.fire_registry(
+            EVENT_ENTITY_REGISTRY_UPDATED,
+            json!({"action": "update", "entity_id": entity_id, "changes": changes}),
+        );
+        if entry.disabled {
+            self.states().remove(entity_id, Context::default());
+        } else if let Some(state) = self.states().get(entity_id) {
+            let mut a = state.attributes.as_ref().clone();
+            let mut put = |key: &str, v: Option<&str>| match v {
+                Some(v) => {
+                    a.insert(key.into(), v.into());
+                }
+                None => {
+                    a.remove(key);
+                }
+            };
+            put("friendly_name", entry.display_name());
+            put("icon", entry.effective_icon());
+            put("device_class", entry.effective_device_class());
+            let _ = self.states().set(
+                entry.entity_id.clone(),
+                &state.state,
+                a,
+                false,
+                state.context.clone(),
+            );
+        } else if enabled {
+            self.write_restored(&entry);
+        }
+        Some((entry, enabled))
+    }
+
+    /// Remove a registry entry the user deleted. Refused while an integration provides the
+    /// entity (it would come back at once).
+    pub fn remove_entity(&self, entity_id: &str) -> Result<EntityEntry, &'static str> {
+        let entry = self.entities().get(entity_id).ok_or("Entity not found")?;
+        if let Some(s) = self.states().get(entity_id)
+            && s.attributes.get("restored") != Some(&Value::Bool(true))
+        {
+            return Err("The entity is still provided by its integration");
+        }
+        self.0.entities.remove(entity_id);
+        self.states().remove(entity_id, Context::default());
+        self.fire_registry(
+            EVENT_ENTITY_REGISTRY_UPDATED,
+            json!({"action": "remove", "entity_id": entity_id}),
+        );
+        Ok(entry)
+    }
+
+    pub fn create_area(&self, name: &str, patch: AreaPatch) -> Result<Area, AreaError> {
+        let area = self.areas().create(name, patch)?;
+        self.fire_registry(
+            EVENT_AREA_REGISTRY_UPDATED,
+            json!({"action": "create", "area_id": area.area_id}),
+        );
+        Ok(area)
+    }
+
+    pub fn update_area(&self, area_id: &str, patch: AreaPatch) -> Result<Area, AreaError> {
+        let area = self.areas().update(area_id, patch)?;
+        self.fire_registry(
+            EVENT_AREA_REGISTRY_UPDATED,
+            json!({"action": "update", "area_id": area.area_id}),
+        );
+        Ok(area)
+    }
+
+    /// Delete an area; its entities and devices lose it.
+    pub fn delete_area(&self, area_id: &str) -> Result<(), AreaError> {
+        self.areas().delete(area_id)?;
+        for d in self.0.devices.clear_area(area_id) {
+            self.fire_registry(
+                EVENT_DEVICE_REGISTRY_UPDATED,
+                json!({"action": "update", "device_id": d, "changes": {"area_id": area_id}}),
+            );
+        }
+        for e in self.0.entities.clear(Some(area_id), None) {
+            self.fire_registry(
+                EVENT_ENTITY_REGISTRY_UPDATED,
+                json!({"action": "update", "entity_id": e, "changes": {"area_id": area_id}}),
+            );
+        }
+        self.fire_registry(
+            EVENT_AREA_REGISTRY_UPDATED,
+            json!({"action": "remove", "area_id": area_id}),
+        );
+        Ok(())
+    }
+
+    pub fn update_device(&self, device_id: &str, patch: DevicePatch) -> Option<Device> {
+        let (device, changes) = self.0.devices.update(device_id, patch)?;
+        if !changes.is_empty() {
+            self.fire_registry(
+                EVENT_DEVICE_REGISTRY_UPDATED,
+                json!({"action": "update", "device_id": device_id, "changes": changes}),
+            );
+        }
+        Some(device)
+    }
+
+    /// The area an entity is in: its own, else its device's.
+    pub fn area_of(&self, e: &EntityEntry) -> Option<String> {
+        e.area_id.clone().or_else(|| {
+            e.device_id
+                .as_deref()
+                .and_then(|d| self.devices().get(d))
+                .and_then(|d| d.area_id)
+        })
+    }
+
+    /// The entity ids an `area_id` / `device_id` target means, HA's `async_extract_referenced_entity_ids`:
+    /// hidden and config/diagnostic entities are left out of area and device targets.
+    pub fn expand_target(&self, data: &ServiceData) -> Vec<String> {
+        let list = |key: &str| -> Vec<String> {
+            match data.get(key) {
+                Some(Value::String(s)) => s.split(',').map(|p| p.trim().to_string()).collect(),
+                Some(Value::Array(a)) => a
+                    .iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect(),
+                _ => Vec::new(),
+            }
+        };
+        let areas = list("area_id");
+        let devices = list("device_id");
+        if areas.is_empty() && devices.is_empty() {
+            return Vec::new();
+        }
+        self.entities()
+            .filter(|e| {
+                if e.hidden || e.disabled || e.entity_category.is_some() {
+                    return false;
+                }
+                let in_device = e.device_id.as_ref().is_some_and(|d| devices.contains(d));
+                let in_area = self.area_of(e).is_some_and(|a| areas.contains(&a));
+                in_device || in_area
+            })
+            .into_iter()
+            .map(|e| e.entity_id.to_string())
+            .collect()
     }
 
     pub fn config(&self) -> CoreConfig {
@@ -140,10 +424,20 @@ impl Hass {
         &self,
         domain: &str,
         service: &str,
-        data: ServiceData,
+        mut data: ServiceData,
         context: Context,
         return_response: bool,
     ) -> ServiceResult {
+        let extra = self.expand_target(&data);
+        if !extra.is_empty() {
+            let mut ids = crate::service::target_entity_ids(&data);
+            for id in extra {
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
+            data.insert("entity_id".into(), json!(ids));
+        }
         let svc = self
             .services()
             .get(domain, service)

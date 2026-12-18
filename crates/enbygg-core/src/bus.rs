@@ -22,6 +22,8 @@ pub const EVENT_CALL_SERVICE: &str = "call_service";
 pub const EVENT_SERVICE_REGISTERED: &str = "service_registered";
 pub const EVENT_COMPONENT_LOADED: &str = "component_loaded";
 pub const EVENT_ENTITY_REGISTRY_UPDATED: &str = "entity_registry_updated";
+pub const EVENT_AREA_REGISTRY_UPDATED: &str = "area_registry_updated";
+pub const EVENT_DEVICE_REGISTRY_UPDATED: &str = "device_registry_updated";
 pub const EVENT_CORE_CONFIG_UPDATED: &str = "core_config_updated";
 
 /// How many events an API subscriber may fall behind before it is cut off.

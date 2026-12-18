@@ -8,10 +8,12 @@ use std::time::{Duration, Instant};
 use parking_lot::{Mutex, RwLock};
 use serde_json::Value;
 
+use crate::bus::EVENT_ENTITY_REGISTRY_UPDATED;
 use crate::context::Context;
+use crate::devices::DeviceInfo;
 use crate::entity_id::{EntityId, InvalidEntityId};
 use crate::hass::Hass;
-use crate::registry::{EntityCategory, NewEntry, free_entity_id};
+use crate::registry::{EntityCategory, NewEntry, Registered, free_entity_id};
 use crate::service::{ServiceData, target_entity_ids};
 use crate::state::{Attributes, STATE_UNAVAILABLE};
 
@@ -31,6 +33,8 @@ pub struct EntityInfo {
     pub icon: Option<String>,
     pub device_class: Option<String>,
     pub entity_category: Option<EntityCategory>,
+    /// The device this entity belongs to; registered in the device registry.
+    pub device: Option<DeviceInfo>,
 }
 
 impl EntityInfo {
@@ -61,6 +65,11 @@ impl EntityInfo {
         self.entity_category = Some(category);
         self
     }
+
+    pub fn device(mut self, device: DeviceInfo) -> Self {
+        self.device = Some(device);
+        self
+    }
 }
 
 /// What an integration holds to publish one entity's state. Cheap to clone.
@@ -84,19 +93,40 @@ impl EntityHandle {
             .unwrap_or_else(|| info.platform.clone());
         let states = hass.states();
         let entity_id = match &info.unique_id {
-            Some(unique_id) => hass.entities().get_or_create(
-                domain,
-                NewEntry {
-                    platform: info.platform.clone(),
-                    unique_id: unique_id.clone(),
-                    original_name: info.name.clone(),
-                    original_icon: info.icon.clone(),
-                    device_class: info.device_class.clone(),
-                    entity_category: info.entity_category,
-                },
-                &suggested,
-                |id| states.get(id).is_some(),
-            )?,
+            Some(unique_id) => {
+                let device_id = info.device.as_ref().map(|d| hass.register_device(d));
+                let (id, status) = hass.entities().get_or_create(
+                    domain,
+                    NewEntry {
+                        platform: info.platform.clone(),
+                        unique_id: unique_id.clone(),
+                        original_name: info.name.clone(),
+                        original_icon: info.icon.clone(),
+                        device_class: info.device_class.clone(),
+                        entity_category: info.entity_category,
+                        device_id,
+                    },
+                    &suggested,
+                    // A restored placeholder is ours to take over, not a clash.
+                    |id| {
+                        states.get(id).is_some_and(|s| {
+                            s.attributes.get("restored") != Some(&Value::Bool(true))
+                        })
+                    },
+                )?;
+                match status {
+                    Registered::Created => hass.fire_registry(
+                        EVENT_ENTITY_REGISTRY_UPDATED,
+                        serde_json::json!({"action": "create", "entity_id": id}),
+                    ),
+                    Registered::Updated => hass.fire_registry(
+                        EVENT_ENTITY_REGISTRY_UPDATED,
+                        serde_json::json!({"action": "update", "entity_id": id, "changes": {}}),
+                    ),
+                    Registered::Unchanged => {}
+                }
+                id
+            }
             None => free_entity_id(domain, &suggested, |id| {
                 states.get(id).is_some() || hass.entities().contains(id)
             })?,
@@ -134,12 +164,20 @@ impl EntityHandle {
     }
 
     /// Write the state with domain attributes; the entity's own attributes (`device_class`,
-    /// `friendly_name`, `icon`) are appended, and user overrides from the registry win.
+    /// `friendly_name`, `icon`) are appended, and user overrides from the registry win. A
+    /// disabled entity writes nothing.
     pub fn write(&self, state: &str, mut attributes: Attributes) {
         let entry = self.hass().entities().get(self.entity_id().as_str());
+        if entry.as_ref().is_some_and(|e| e.disabled) {
+            return;
+        }
         let info = self.info();
-        if let Some(dc) = &info.device_class {
-            attributes.insert("device_class".into(), Value::String(dc.clone()));
+        let device_class = entry
+            .as_ref()
+            .and_then(|e| e.device_class.clone())
+            .or_else(|| info.device_class.clone());
+        if let Some(dc) = device_class {
+            attributes.insert("device_class".into(), Value::String(dc));
         }
         let name = entry
             .as_ref()

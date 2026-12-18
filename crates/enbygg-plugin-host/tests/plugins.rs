@@ -114,6 +114,14 @@ async fn p1_scenario(factory: Arc<dyn Factory>) {
     assert_eq!(e.attributes["device_class"], "energy");
     let reg = hass.entities().get("sensor.energy_import").unwrap();
     assert_eq!(reg.platform, "p1");
+    // All the meter's sensors are on one device.
+    let meter = hass
+        .devices()
+        .get(reg.device_id.as_deref().unwrap())
+        .unwrap();
+    assert_eq!(meter.name.as_deref(), Some("Electricity meter"));
+    let voltage = hass.entities().get("sensor.voltage_l1").unwrap();
+    assert_eq!(voltage.device_id, reg.device_id);
 
     // The reader drops the connection after 20 telegrams: unavailable, then back.
     until(&hass, "sensor.power", "unavailable").await;
@@ -342,7 +350,8 @@ async fn hub() -> (Arc<Hub>, u16, String) {
             json!({"id": "L1", "deviceType": "light", "isReachable": true,
                    "attributes": {"customName": "Sofa lamp", "isOn": false, "lightLevel": 40,
                                   "colorTemperature": 2700, "colorTemperatureMin": 4000, "colorTemperatureMax": 2202},
-                   "capabilities": {"canReceive": ["isOn", "lightLevel", "colorTemperature"]}}),
+                   "capabilities": {"canReceive": ["isOn", "lightLevel", "colorTemperature"]},
+                   "room": {"id": "r1", "name": "Living room"}}),
             json!({"id": "M1", "deviceType": "motionSensor", "isReachable": true,
                    "attributes": {"customName": "Stairs motion", "isDetected": false, "batteryPercentage": 90}}),
         ]),
@@ -430,6 +439,27 @@ async fn dirigera_scenario(factory: Arc<dyn Factory>) {
     until(&hass, "binary_sensor.stairs_motion", "off").await;
     until(&hass, "sensor.stairs_motion_battery", "90").await;
     assert_eq!(mock.token_attempts.load(Ordering::SeqCst), 3);
+
+    // Each hub device is a device in the registry, and its room became an area.
+    let lamp = hass.entities().get("light.sofa_lamp").unwrap();
+    let device = hass
+        .devices()
+        .get(lamp.device_id.as_deref().unwrap())
+        .unwrap();
+    assert_eq!(device.name.as_deref(), Some("Sofa lamp"));
+    assert_eq!(device.manufacturer.as_deref(), Some("IKEA of Sweden"));
+    assert_eq!(device.area_id.as_deref(), Some("living_room"));
+    let mut area = serde_json::Map::new();
+    area.insert("area_id".into(), json!("living_room"));
+    assert_eq!(
+        hass.expand_target(&area),
+        vec!["light.sofa_lamp".to_string()]
+    );
+    // The motion sensor and its battery share one device.
+    let motion = hass.entities().get("binary_sensor.stairs_motion").unwrap();
+    let battery = hass.entities().get("sensor.stairs_motion_battery").unwrap();
+    assert_eq!(motion.device_id, battery.device_id);
+    assert_ne!(motion.device_id, lamp.device_id);
 
     // Token and certificate are saved, readable by the owner only.
     let saved_path = dir.path().join("enbygg.plugin.dirigera-test");

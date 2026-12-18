@@ -5,7 +5,7 @@ const ok = (cond, msg) => { if (!cond) { console.error("FAIL:", msg); process.ex
 
 const index = await fetch(`${BASE}/`);
 const html = await index.text();
-ok(index.status === 200 && html.includes("#2980b9") && !html.includes("{{"), "index.html rendered");
+ok(index.status === 200 && html.includes("#B7410E") && !html.includes("{{"), "index.html rendered");
 const js = await fetch(`${BASE}/lovelace/0`);
 ok(js.status === 200, "panel path serves the app");
 const authorize = await fetch(`${BASE}/auth/authorize?response_type=code&client_id=x`);
@@ -111,6 +111,25 @@ i = send({ type: "frontend/set_user_data", key: "core", value: { showAdvanced: t
 ok((await resultOf(i)).success, "set user data");
 const ud = await resultOf(send({ type: "frontend/get_user_data", key: "core" }));
 ok(ud.result.value.showAdvanced === true, "get user data");
+
+// Registries: areas, devices and user changes to entities.
+const areas = await resultOf(send({ type: "config/area_registry/list" }));
+ok(areas.result.some((a) => a.area_id === "kitchen"), "demo areas listed");
+const devices = await resultOf(send({ type: "config/device_registry/list" }));
+ok(devices.result.some((d) => d.name === "Kitchen Ceiling" && d.area_id === "kitchen"), "demo devices with areas");
+const attic = await resultOf(send({ type: "config/area_registry/create", name: `Attic ${Date.now()}` }));
+ok(attic.success && attic.result.area_id.startsWith("attic"), "area created");
+i = send({ type: "config/entity_registry/update", entity_id: "light.hallway", name: "Hall light", area_id: attic.result.area_id });
+const upd = await resultOf(i);
+ok(upd.success && upd.result.entity_entry.name === "Hall light", "entity renamed and moved");
+const st = await resultOf(send({ type: "get_states" }));
+ok(st.result.find((s) => s.entity_id === "light.hallway").attributes.friendly_name === "Hall light", "state shows the new name");
+i = send({ type: "call_service", domain: "light", service: "turn_on", service_data: {}, target: { area_id: attic.result.area_id } });
+ok((await resultOf(i)).success, "area target");
+const after = await resultOf(send({ type: "get_states" }));
+ok(after.result.find((s) => s.entity_id === "light.hallway").state === "on", "area target reached the light");
+await resultOf(send({ type: "config/entity_registry/update", entity_id: "light.hallway", name: null, area_id: null }));
+ok((await resultOf(send({ type: "config/area_registry/delete", area_id: attic.result.area_id }))).success, "area deleted");
 
 ws.close();
 console.log("ALL PASSED");

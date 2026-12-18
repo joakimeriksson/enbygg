@@ -222,10 +222,9 @@ async fn api_call_service(
         if let EventData::StateChanged {
             new_state: Some(s), ..
         } = &ev.data
+            && ev.context.id == ctx.id
         {
-            if ev.context.id == ctx.id {
-                changed.push(s.to_json());
-            }
+            changed.push(s.to_json());
         }
     }
     match result {

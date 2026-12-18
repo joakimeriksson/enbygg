@@ -202,11 +202,12 @@ impl Conn {
             return;
         }
         for (id, sub) in &self.subs {
-            if let Sub::Data { user, key } = sub {
-                if user == scope && key == changed_key {
-                    let value = self.app.data.get(user.as_deref(), Some(key));
-                    self.outbox.push(event(*id, json!({ "value": value })));
-                }
+            if let Sub::Data { user, key } = sub
+                && user == scope
+                && key == changed_key
+            {
+                let value = self.app.data.get(user.as_deref(), Some(key));
+                self.outbox.push(event(*id, json!({ "value": value })));
             }
         }
     }
@@ -231,6 +232,13 @@ impl Conn {
     fn command(&mut self, id: u64, kind: &str, msg: &Map<String, Value>) {
         let app = &self.app;
         let str_field = |k: &str| msg.get(k).and_then(Value::as_str).map(str::to_string);
+        if let Some(r) = crate::registries::command(&app.hass, kind, msg, self.user.is_admin) {
+            self.outbox.push(match r {
+                Ok(v) => result(id, v),
+                Err((code, m)) => error(id, code, &m),
+            });
+            return;
+        }
         let reply = match kind {
             "supported_features" => {
                 self.coalesce = msg
@@ -344,30 +352,8 @@ impl Conn {
                 }
             }
 
-            // Registries.
-            "config/entity_registry/list_for_display" => {
-                result(id, app.hass.entities().list_for_display())
-            }
-            "config/entity_registry/list" => result(
-                id,
-                Value::Array(
-                    app.hass
-                        .entities()
-                        .list()
-                        .iter()
-                        .map(|e| e.to_json())
-                        .collect(),
-                ),
-            ),
-            "config/entity_registry/get" => {
-                match str_field("entity_id").and_then(|e| app.hass.entities().get(&e)) {
-                    Some(e) => result(id, e.to_json()),
-                    None => error(id, "not_found", "Entity not found"),
-                }
-            }
-            "config/device_registry/list"
-            | "config/area_registry/list"
-            | "config/floor_registry/list"
+            // Registries without content yet.
+            "config/floor_registry/list"
             | "config/label_registry/list"
             | "config/category_registry/list"
             | "config_entries/get"
@@ -448,6 +434,15 @@ impl Conn {
 
             // Features enbygg does not have yet, answered the way HA answers when empty.
             "repairs/list_issues" => result(id, json!({ "issues": [] })),
+            "recorder/info" => result(
+                id,
+                json!({
+                    "backlog": null, "max_backlog": 65000, "migration_in_progress": false,
+                    "migration_is_live": false, "recording": false, "thread_running": false,
+                }),
+            ),
+            "http/config" => result(id, json!({})),
+            "homeassistant/expose_entity/list" => result(id, json!({ "exposed_entities": {} })),
             "brands/access_token" => {
                 result(id, json!({ "token": enbygg_core::ids::random_hex(16) }))
             }

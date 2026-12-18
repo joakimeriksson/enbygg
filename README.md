@@ -4,9 +4,11 @@ A minimal Home Assistant core in Rust. It speaks Home Assistant's WebSocket and 
 official HA frontend and Companion apps work unchanged, and it is built to run on a Raspberry Pi or
 a small embedded board.
 
-Status: **M0 done, M1 in progress.** The kernel, HA API, auth, a demo integration and the rules
-engine work: the official HA frontend logs in, shows the demo entities and toggles them, and rules
-run as `automation.*` entities. 3.6 MB release binary. See [docs/design.md](docs/design.md)
+Status: **M0 done, M1 in progress.** The kernel, HA API, auth, a demo integration, the rules
+engine and plugins (built in or WebAssembly) work: the official HA frontend logs in, shows the
+entities by area and toggles them, and rules run as `automation.*` entities. Entities, devices and
+areas, and the names and rooms you give them, are kept across restarts in HA's own `.storage`
+format. See [docs/design.md](docs/design.md)
 for the design, comparison with other projects and the roadmap.
 
 ## Rules
@@ -62,6 +64,16 @@ password in the log (set `ENBYGG_ADMIN_PASSWORD` to choose it). Change it under 
 enbygg [--config DIR] [--frontend DIR] [--port N] [--safe-mode] [--verbose]
 enbygg plugins     # list the built-in plugins and their settings
 ```
+
+## Areas and devices
+
+Integrations and plugins put their entities on devices, and a device that knows its room (an IKEA
+hub's, the demo's) lands in that area. Change names, icons and areas under **Settings → Areas** and
+**Devices & entities**; changes are saved in `config/.storage/core.*_registry` and apply at once.
+Service calls can target an area or a device, and rules can name things by area: `while motion in
+attic` / `attic light on` finds the motion sensor and the light in the Attic, whatever they are
+called. An entity whose integration is gone, or not started yet, shows as `unavailable` instead of
+disappearing.
 
 ## Plugins
 
@@ -122,7 +134,8 @@ the plugin and says which file to delete to pair afresh.
 
 - **Devices:** lights (on/off, brightness, colour temperature), plugs with power and energy,
   motion, door/window, water-leak, environment and light sensors, and battery levels, named as
-  in the IKEA app, so rules can say `sofa lamp on`. Blinds and speakers are not supported yet.
+  in the IKEA app, so rules can say `sofa lamp on`. Each hub device is a device in enbygg, and
+  its IKEA room becomes an area the first time it is seen, so `living room lights` works too. Blinds and speakers are not supported yet.
 - **Live updates** over the hub's event stream; commands go to the hub one attribute at a time,
   in order.
 - The hub's API is unofficial; the plugin follows the community libraries and is tested against

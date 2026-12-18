@@ -14,6 +14,7 @@ fn world() -> World {
         name: Some(name.into()),
         device_class: class.map(str::to_string),
         state: state.into(),
+        area: None,
     };
     World {
         entities: vec![
@@ -329,4 +330,26 @@ fn helpful_errors() {
     )
     .unwrap_err();
     assert_eq!(e.line, 4);
+}
+
+#[test]
+fn areas_name_things() {
+    let mut w = world();
+    w.entities.push(WorldEntity {
+        entity_id: "light.tradfri_bulb_3".into(),
+        name: Some("TRADFRI bulb".into()),
+        state: "off".into(),
+        area: Some("Attic".into()),
+        ..Default::default()
+    });
+    w.entities.push(WorldEntity {
+        entity_id: "binary_sensor.stairs".into(),
+        name: Some("Stairs sensor".into()),
+        device_class: Some("motion".into()),
+        state: "off".into(),
+        area: Some("Attic".into()),
+    });
+    let st = translate("while motion in attic\n  attic light on\n", &w).unwrap();
+    assert!(st.contains("{entity 'light.tradfri_bulb_3'"), "{st}");
+    assert!(st.contains("{entity 'binary_sensor.stairs'}"), "{st}");
 }

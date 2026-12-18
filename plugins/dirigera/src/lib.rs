@@ -518,6 +518,7 @@ impl Dirigera {
 
 fn create(id: &str, dev: &Value, ctx: &mut Ctx) -> Vec<(String, Kind)> {
     let name = model::name(dev);
+    let device = model::device(id, dev);
     let mut out = Vec::new();
     for (key, kind) in model::entities(dev) {
         let key = if key.is_empty() {
@@ -552,7 +553,7 @@ fn create(id: &str, dev: &Value, ctx: &mut Ctx) -> Vec<(String, Kind)> {
                 d
             }
         };
-        ctx.add_entity(desc);
+        ctx.add_entity(desc.device(device.clone()));
         out.push((key, kind));
     }
     out

@@ -47,6 +47,77 @@ impl Timestamp {
     }
 }
 
+impl Timestamp {
+    /// Parse what [`Timestamp::to_iso`] writes, and the other forms HA's `.storage` files hold:
+    /// `YYYY-MM-DDTHH:MM:SS[.ffffff](+HH:MM|-HH:MM|Z)`, a space allowed instead of `T`.
+    pub fn parse_iso(s: &str) -> Option<Self> {
+        let b = s.as_bytes();
+        if b.len() < 19 || !matches!(b[10], b'T' | b't' | b' ') {
+            return None;
+        }
+        let num = |r: std::ops::Range<usize>| -> Option<i64> {
+            let part = s.get(r)?;
+            if !part.bytes().all(|c| c.is_ascii_digit()) {
+                return None;
+            }
+            part.parse().ok()
+        };
+        let (y, mo, d) = (num(0..4)?, num(5..7)?, num(8..10)?);
+        let (h, mi, sec) = (num(11..13)?, num(14..16)?, num(17..19)?);
+        if b[4] != b'-' || b[7] != b'-' || b[13] != b':' || b[16] != b':' {
+            return None;
+        }
+        if !(1..=12).contains(&mo) || !(1..=31).contains(&d) || h > 23 || mi > 59 || sec > 60 {
+            return None;
+        }
+        let mut rest = &s[19..];
+        let mut micros = 0i64;
+        if let Some(frac) = rest.strip_prefix('.') {
+            let digits = frac.bytes().take_while(u8::is_ascii_digit).count();
+            if digits == 0 {
+                return None;
+            }
+            let mut scale = 100_000;
+            for c in frac[..digits].bytes().take(6) {
+                micros += i64::from(c - b'0') * scale;
+                scale /= 10;
+            }
+            rest = &frac[digits..];
+        }
+        let offset = match rest {
+            "" | "Z" | "z" => 0,
+            _ => {
+                let sign = match rest.as_bytes()[0] {
+                    b'+' => 1,
+                    b'-' => -1,
+                    _ => return None,
+                };
+                let o = &rest[1..];
+                let (oh, om) = match o.len() {
+                    5 if o.as_bytes()[2] == b':' => (o.get(0..2)?, o.get(3..5)?),
+                    4 => (o.get(0..2)?, o.get(2..4)?),
+                    _ => return None,
+                };
+                sign * (oh.parse::<i64>().ok()? * 3600 + om.parse::<i64>().ok()? * 60)
+            }
+        };
+        let days = days_from_civil(y, mo as u32, d as u32);
+        let secs = days * 86_400 + h * 3600 + mi * 60 + sec - offset;
+        Some(Self(secs * 1_000_000 + micros))
+    }
+}
+
+/// (year, month, day) to days since 1970-01-01 (Howard Hinnant's algorithm).
+fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let m = i64::from(m);
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + i64::from(d) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
 /// Days since 1970-01-01 to (year, month, day), proleptic Gregorian (Howard Hinnant's algorithm).
 fn civil_from_days(z: i64) -> (i64, u32, u32) {
     let z = z + 719_468;
@@ -77,6 +148,29 @@ mod tests {
         // Leap day.
         let t = Timestamp::from_micros(951_782_400_000_000);
         assert_eq!(t.to_iso(), "2000-02-29T00:00:00+00:00");
+    }
+
+    #[test]
+    fn iso_round_trip_and_offsets() {
+        for us in [
+            0,
+            1_797_541_200_500_000,
+            951_782_400_000_000,
+            1_797_541_200_000_001,
+        ] {
+            let t = Timestamp::from_micros(us);
+            assert_eq!(Timestamp::parse_iso(&t.to_iso()), Some(t));
+        }
+        assert_eq!(
+            Timestamp::parse_iso("2026-12-17T22:00:00.5+01:00"),
+            Some(Timestamp::from_micros(1_797_541_200_500_000))
+        );
+        assert_eq!(
+            Timestamp::parse_iso("2026-12-17 21:00:00Z"),
+            Some(Timestamp::from_micros(1_797_541_200_000_000))
+        );
+        assert_eq!(Timestamp::parse_iso("2026-13-01T00:00:00Z"), None);
+        assert_eq!(Timestamp::parse_iso("yesterday"), None);
     }
 
     #[test]

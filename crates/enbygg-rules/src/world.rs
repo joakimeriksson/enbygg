@@ -9,6 +9,9 @@ pub struct WorldEntity {
     pub name: Option<String>,
     pub device_class: Option<String>,
     pub state: String,
+    /// The name of the area the entity (or its device) is in, so "kitchen light" finds the
+    /// light in the Kitchen whatever it is called.
+    pub area: Option<String>,
 }
 
 impl WorldEntity {
