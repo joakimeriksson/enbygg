@@ -232,7 +232,8 @@ enum Atom {
     Changes(Phrase),
     /// `<level> for 10 min`
     For(Box<Atom>, i64),
-    Motion(Phrase),
+    /// `motion in hallway`, `water in badrum`, `smoke in kitchen`
+    Detect(Detect, Phrase),
     SunUp(bool),
     /// `sun rises` (true) / `sun sets` (false)
     SunEdge(bool),
@@ -624,17 +625,19 @@ impl Parser {
                 }
                 return err(self.line, "write `everyone home` or `everyone away`");
             }
-            ("motion" | "movement" | "presence", "in" | "at", _) => {
+            (kind, "in" | "at", _) if Detect::from_word(kind).is_some() => {
+                let kind = Detect::from_word(kind).unwrap_or(Detect::Motion);
+                let first = w.clone();
                 self.pos += 2;
                 let words = self.phrase_words(&[]);
                 if words.is_empty() {
-                    return err(self.line, "where? e.g. `motion in hallway`");
+                    return err(self.line, format!("where? e.g. `{first} in hallway`"));
                 }
                 let p = Phrase {
                     words,
                     line: self.line,
                 };
-                return self.maybe_for(Atom::Motion(p));
+                return self.maybe_for(Atom::Detect(kind, p));
             }
             ("after", _, _) => {
                 self.pos += 1;
@@ -1198,6 +1201,124 @@ fn parse(src: &str) -> Result<Vec<Rule>, SourceError> {
 // ---------------------------------------------------------------------------------------------
 // Name resolution
 
+/// What a `<kind> in <place>` condition looks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Detect {
+    Motion,
+    Water,
+    Smoke,
+    Gas,
+    CarbonMonoxide,
+}
+
+impl Detect {
+    fn from_word(w: &str) -> Option<Self> {
+        Some(match w {
+            "motion" | "movement" | "presence" | "someone" | "somebody" => Detect::Motion,
+            "water" | "leak" | "moisture" | "flood" => Detect::Water,
+            "smoke" | "fire" => Detect::Smoke,
+            "gas" => Detect::Gas,
+            "co" => Detect::CarbonMonoxide,
+            _ => return None,
+        })
+    }
+
+    fn classes(self) -> &'static [&'static str] {
+        match self {
+            Detect::Motion => &["motion", "occupancy", "presence"],
+            Detect::Water => &["moisture"],
+            Detect::Smoke => &["smoke"],
+            Detect::Gas => &["gas"],
+            Detect::CarbonMonoxide => &["carbon_monoxide"],
+        }
+    }
+
+    fn sensor(self) -> &'static str {
+        match self {
+            Detect::Motion => "motion sensor",
+            Detect::Water => "water leak sensor",
+            Detect::Smoke => "smoke detector",
+            Detect::Gas => "gas detector",
+            Detect::CarbonMonoxide => "carbon monoxide detector",
+        }
+    }
+}
+
+/// Room names in English and Swedish, as slugs: a rule can say "bathroom" for the area Badrum.
+const ROOMS: &[&[&str]] = &[
+    &[
+        "bathroom", "badrum", "toilet", "toalett", "wc", "restroom", "dusch", "shower",
+    ],
+    &["kitchen", "kok", "koket"],
+    &[
+        "living_room",
+        "livingroom",
+        "lounge",
+        "vardagsrum",
+        "vardagsrummet",
+    ],
+    &["bedroom", "sovrum", "sovrummet"],
+    &[
+        "hall", "hallway", "hallen", "entre", "entrance", "farstu", "corridor", "korridor",
+    ],
+    &["attic", "vind", "vinden", "loft"],
+    &["office", "kontor", "kontoret", "study", "arbetsrum"],
+    &["cellar", "basement", "kallare", "kallaren"],
+    &["wine_cellar", "vinkallare", "vinkallaren"],
+    &["garage", "garaget"],
+    &["laundry", "laundry_room", "tvattstuga", "tvattstugan"],
+    &[
+        "boiler_room",
+        "utility_room",
+        "pannrum",
+        "pannrummet",
+        "maskinrum",
+    ],
+    &["dining_room", "matsal", "matrum"],
+    &["tv_room", "tv_rum", "tvrum", "den"],
+    &["kids_room", "nursery", "barnrum", "barnrummet"],
+    &["guest_room", "gastrum"],
+    &["garden", "yard", "tradgard", "tradgarden"],
+    &["balcony", "balkong", "balkongen"],
+    &["terrace", "patio", "altan", "altanen", "uteplats"],
+    &["porch", "veranda"],
+    &["stairs", "staircase", "trappa", "trappan"],
+    &["outdoor", "outdoors", "outside", "ute", "utomhus"],
+];
+
+fn room_of(slug: &str) -> Option<usize> {
+    ROOMS.iter().position(|r| r.contains(&slug))
+}
+
+/// The rooms named by a list of words: each word, and each pair joined ("living_room").
+fn rooms_in(words: &[String]) -> Vec<usize> {
+    let mut out: Vec<usize> = words.iter().filter_map(|w| room_of(w)).collect();
+    for pair in words.windows(2) {
+        if let Some(r) = room_of(&format!("{}_{}", pair[0], pair[1])) {
+            out.push(r);
+        }
+    }
+    out
+}
+
+/// Which wanted words name one of `rooms`, alone or as a pair ("living room").
+fn room_words(wanted: &[String], rooms: &[usize]) -> Vec<bool> {
+    let mut hit = vec![false; wanted.len()];
+    for (i, w) in wanted.iter().enumerate() {
+        if room_of(w).is_some_and(|r| rooms.contains(&r)) {
+            hit[i] = true;
+        }
+    }
+    for i in 0..wanted.len().saturating_sub(1) {
+        if room_of(&format!("{}_{}", wanted[i], wanted[i + 1])).is_some_and(|r| rooms.contains(&r))
+        {
+            hit[i] = true;
+            hit[i + 1] = true;
+        }
+    }
+    hit
+}
+
 /// Words that may name a domain.
 fn domain_words(domain: &str) -> &'static [&'static str] {
     match domain {
@@ -1248,7 +1369,7 @@ enum Want {
     Any,
     /// Things that turn on and off.
     Switchable,
-    Motion,
+    Detect(Detect),
     /// Preferred, not required: something with an on/off state ("hallway motion is on"
     /// means the motion sensor, not its battery level).
     OnOff,
@@ -1261,9 +1382,8 @@ impl Want {
         match self {
             Want::Any => true,
             Want::Switchable => SWITCHABLE.contains(&domain),
-            Want::Motion => {
-                domain == "binary_sensor"
-                    && matches!(device_class, Some("motion" | "occupancy" | "presence"))
+            Want::Detect(d) => {
+                domain == "binary_sensor" && device_class.is_some_and(|c| d.classes().contains(&c))
             }
             Want::OnOff => domain == "binary_sensor" || SWITCHABLE.contains(&domain),
             Want::Numeric => {
@@ -1349,18 +1469,35 @@ fn candidates<'w>(
         if let Some(c) = e.device_class.as_deref() {
             extra.extend_from_slice(class_words(c));
         }
-        // The area's words count too: "kitchen light" is the light in the Kitchen.
+        // The area's words count too: "kitchen light" is the light in the Kitchen. Room words
+        // match across languages: "bathroom" finds the area Badrum or a name with "badrum".
         let area_words = words_of(e.area.as_deref().unwrap_or_default());
-        let all_match = wanted.iter().all(|w| {
+        let mut rooms = rooms_in(&area_words);
+        rooms.extend(rooms_in(&name_words));
+        let by_room = room_words(wanted, &rooms);
+        let all_match = wanted.iter().enumerate().all(|(i, w)| {
             name_words.iter().any(|x| x == w)
                 || extra.contains(&w.as_str())
                 || area_words.contains(w)
+                || by_room[i]
         });
         if !all_match {
             continue;
         }
-        // Fewer unexplained name words = a more specific match.
-        let unexplained = name_words.iter().filter(|x| !wanted.contains(x)).count();
+        // Fewer unexplained name words = a more specific match. A room word in the name
+        // counts as explained when the rule named that room in any language.
+        let wanted_rooms: Vec<usize> = wanted
+            .iter()
+            .zip(&by_room)
+            .filter(|(_, hit)| **hit)
+            .filter_map(|(w, _)| room_of(w))
+            .chain(rooms_in(wanted))
+            .collect();
+        let unexplained = name_words
+            .iter()
+            .filter(|x| !wanted.contains(x))
+            .filter(|x| !room_of(x).is_some_and(|r| wanted_rooms.contains(&r)))
+            .count();
         best.push((unexplained, e));
     }
     best
@@ -1393,7 +1530,24 @@ fn pick<'w>(
             let hint = enbygg_rules::compile::suggest(text, names.iter().map(String::as_str));
             let kind = match want {
                 Want::Switchable => "nothing that can be switched",
-                Want::Motion => "no motion sensor",
+                Want::Detect(d) => {
+                    return err(
+                        p.line,
+                        format!(
+                            "no {} in `{text}`{}",
+                            d.sensor(),
+                            if world
+                                .entities
+                                .iter()
+                                .any(|e| want.admits(e.domain(), e.device_class.as_deref()))
+                            {
+                                ""
+                            } else {
+                                " (enbygg has none at all yet)"
+                            }
+                        ),
+                    );
+                }
                 Want::Any | Want::OnOff | Want::Numeric => "nothing",
             };
             err(p.line, format!("{kind} matches `{text}`{hint}"))
@@ -1691,8 +1845,8 @@ impl Ctx<'_> {
                     .push(format!("{t}(IN := {level}, PT := {});", st_time(*d)));
                 format!("{t}.Q")
             }
-            Atom::Motion(p) => {
-                let e = resolve(self.world, p, Want::Motion)?.clone();
+            Atom::Detect(kind, p) => {
+                let e = resolve(self.world, p, Want::Detect(*kind))?.clone();
                 self.g.bool_input(&e.entity_id, None)
             }
             Atom::SunUp(up) => {

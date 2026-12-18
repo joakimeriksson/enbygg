@@ -463,3 +463,124 @@ fn what_a_condition_needs_settles_a_shared_name() {
     let e = translate("when hall motion goes above 50\n  hallway on\n", &w).unwrap_err();
     assert!(e.message.contains("could be"), "{}", e.message);
 }
+
+/// A home named in Swedish, as an IKEA hub reports it.
+fn swedish_home() -> World {
+    let e = |id: &str, name: &str, class: Option<&str>, area: &str| WorldEntity {
+        entity_id: id.into(),
+        name: Some(name.into()),
+        device_class: class.map(str::to_string),
+        state: "off".into(),
+        area: Some(area.into()),
+    };
+    World {
+        entities: vec![
+            e(
+                "binary_sensor.fuktsensor_badrum",
+                "fuktsensor - Badrum",
+                Some("moisture"),
+                "badrum",
+            ),
+            e(
+                "sensor.fuktsensor_badrum_battery",
+                "fuktsensor - Badrum Battery",
+                Some("battery"),
+                "badrum",
+            ),
+            e(
+                "sensor.sonoff_temp_vind_temperature",
+                "Sonoff Temp Vind Temperature",
+                Some("temperature"),
+                "Vind",
+            ),
+            e(
+                "sensor.sonoff_temp_vind_humidity",
+                "Sonoff Temp Vind Humidity",
+                Some("humidity"),
+                "Vind",
+            ),
+            e(
+                "sensor.hallen_temperature",
+                "Hallen - temp/hmd sen Temperature",
+                Some("temperature"),
+                "hall",
+            ),
+            e(
+                "switch.ventilation",
+                "Ventilation",
+                None,
+                "Pannrum / maskinrum",
+            ),
+            e(
+                "sensor.ventilation_power",
+                "Ventilation Power",
+                Some("power"),
+                "Pannrum / maskinrum",
+            ),
+            e("light.lampa_soffa", "Lampa Soffa", None, "Vardagsrum"),
+        ],
+    }
+}
+
+#[test]
+fn english_words_find_swedish_rooms_and_sensor_kinds() {
+    let w = swedish_home();
+    let cases = [
+        (
+            "when water in bathroom\n  notify \"Water!\"\n",
+            "binary_sensor.fuktsensor_badrum",
+        ),
+        (
+            "when leak in badrum\n  notify \"Water!\"\n",
+            "binary_sensor.fuktsensor_badrum",
+        ),
+        (
+            "when water in the bathroom for 1 min\n  notify \"Water!\"\n",
+            "binary_sensor.fuktsensor_badrum",
+        ),
+        (
+            "when attic temperature goes below 0\n  notify \"Frost\"\n",
+            "sensor.sonoff_temp_vind_temperature",
+        ),
+        (
+            "when temperature in hallway goes above 25\n  notify \"Warm\"\n",
+            "sensor.hallen_temperature",
+        ),
+        (
+            "when boiler room power goes above 400\n  notify \"Busy\"\n",
+            "sensor.ventilation_power",
+        ),
+        ("at 22:00\n  boiler room switch off\n", "switch.ventilation"),
+        ("at 22:00\n  living room lamp off\n", "light.lampa_soffa"),
+    ];
+    for (src, want) in cases {
+        let st = translate(src, &w).unwrap_or_else(|e| panic!("{src}→ {e}"));
+        assert!(st.contains(want), "{src}→ expected {want} in\n{st}");
+    }
+    // A kind the home doesn't have says so.
+    let e = translate("when smoke in kitchen\n  notify \"Fire\"\n", &w).unwrap_err();
+    assert!(e.message.contains("no smoke detector"), "{e}");
+    // Water in the bathroom fires once, when it is detected.
+    let (unit, _) = DslCompiler
+        .compile(
+            "when water in bathroom\n  notify \"Water!\"\n",
+            &w,
+            &Options::default(),
+        )
+        .unwrap();
+    let mut eng = Engine::new();
+    let mut set = |eng: &mut Engine, s: &str| {
+        eng.set_entity(
+            "binary_sensor.fuktsensor_badrum",
+            Some(EntityValue {
+                state: s.into(),
+                ..Default::default()
+            }),
+        );
+        eng.run(0, WallClock::default(), 0).len()
+    };
+    eng.load("t", unit, 0);
+    assert_eq!(set(&mut eng, "off"), 0);
+    assert_eq!(set(&mut eng, "on"), 1);
+    assert_eq!(set(&mut eng, "on"), 0);
+}
