@@ -470,10 +470,10 @@ and off and trigger them.
    minutes later"* becomes DSL text through a language model, local or via an API. It is shown for
    review before saving, and is off by default.
 
-**Not planned: importing HA's `automations.yaml`.** enbygg's rules are meant to be easier than
-HA's, not a copy of them; moving a home over means rewriting its rules in the DSL, which is the
-point. The two text languages are the DSL, for everyone, and Structured Text, as the alternative
-for PLC-style programs.
+**Later, not now: an HA converter.** The two languages are the DSL, for everyone, and Structured
+Text, as the alternative for PLC-style programs. enbygg does not run HA's `automations.yaml`.
+A converter can come later that turns HA automations into DSL text, for people moving a home over;
+the result is ordinary `.rules` files to read and edit, not a second rules format.
 
 Rules are exposed as `automation.*` entities, so the HA frontend can switch them on and off and
 trigger them. Saving a rule file recompiles and swaps that program live. Its function blocks keep
@@ -492,7 +492,7 @@ their state when the variable still exists with the same type, as a PLC online c
 - **Nothing needs a restart.** Config, automations and integrations reload live (M1+).
 - **Safe mode:** `--safe-mode` starts with no integrations.
 - **Errors name the file, line and key**, and appear in the UI as repairs.
-- **Import from HA (M3):** `.storage` registries (entities, devices, areas). Not automations (§7).
+- **Import from HA (M3):** `.storage` registries (entities, devices, areas). Automations later, through a converter to DSL text (§7).
 - **Upgrades can be rolled back:** the previous binary is kept next to the current one.
 
 ## 9. Compatibility and testing
