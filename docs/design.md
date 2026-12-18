@@ -252,10 +252,24 @@ Each program instance runs under a task, as in IEC 61131-3:
 
 The engine indexes which programs read each entity, keeps every pending deadline (cyclic tasks,
 timers, times of day) in one ordered set, and sleeps until the earliest. Idle CPU is zero and the
-cost of a state change does not grow with the number of rules: measured at 2.5–2.8 µs from state
+cost of a state change does not grow with the number of rules: measured at 0.9–1.4 µs from state
 change to output command with 1, 100 or 10,000 rules loaded (Apple M-series, release build;
-`cargo run --release -p enbygg-rules --example bench`). The Pi 4 target is under 2 µs; that needs
-measuring on a Pi and removing the remaining allocations on this path.
+`cargo run --release -p enbygg-rules --example bench`). To get there:
+
+- entities get numbers when rules load, so a change hashes the entity id once;
+- inputs are read straight from the state text, without copying it;
+- attributes are shared with the state machine rather than copied;
+- the run loop reuses its buffers;
+- changes to entities that no rule uses never reach the engine.
+
+About a third of the remaining time is the bytecode interpreter. The Pi 4 target is under 2 µs;
+it still has to be measured on a Pi.
+
+Other queue structures were considered. A ladder or calendar queue makes the deadline queue O(1),
+but it holds at most one entry per program, so the ordered set's O(log n) costs tens of
+nanoseconds even at 10,000 rules. A hierarchical timing wheel (O(1) add and cancel, fixed
+memory) is the candidate for tiny devices, because rules cancel timers constantly: every motion
+restarts an off-delay.
 
 The engine runs in one task on the kernel's *lossless* bus feed, so no change is skipped; changes
 that arrive together are handled as one batch. Service calls go to one executor in order, each

@@ -199,10 +199,6 @@ struct Runner {
 impl Runner {
     async fn run(mut self, mut rx: mpsc::UnboundedReceiver<Msg>) {
         let mut bus = self.hass.bus().subscribe_lossless();
-        for s in self.hass.states().all() {
-            self.engine
-                .set_entity(s.entity_id.as_str(), Some(entity_value(&s)));
-        }
         if let Err(e) = std::fs::create_dir_all(&self.config.dir) {
             tracing::error!("rules: cannot create {}: {e}", self.config.dir.display());
         }
@@ -255,6 +251,11 @@ impl Runner {
         };
         if old_state.is_none() || new_state.is_none() {
             self.world_changed = true;
+        }
+        // Entities no program reads or writes cost nothing; a file that starts using one is
+        // given its current state when it loads.
+        if !self.engine.uses_entity(entity_id.as_str()) {
+            return false;
         }
         let used = self
             .engine
@@ -421,6 +422,12 @@ impl Runner {
             Ok((unit, st)) => {
                 let n = unit.instances.len();
                 self.engine.load(name, unit, now);
+                for s in self.hass.states().all() {
+                    if self.engine.uses_entity(s.entity_id.as_str()) {
+                        self.engine
+                            .set_entity(s.entity_id.as_str(), Some(entity_value(&s)));
+                    }
+                }
                 state.error = None;
                 state.st = st;
                 tracing::info!(
@@ -539,7 +546,7 @@ impl Runner {
 fn entity_value(s: &enbygg_core::State) -> EntityValue {
     EntityValue {
         state: s.state.clone(),
-        attributes: (*s.attributes).clone(),
+        attributes: s.attributes.clone(),
     }
 }
 

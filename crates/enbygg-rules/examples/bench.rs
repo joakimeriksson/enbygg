@@ -40,12 +40,24 @@ fn main() {
         e.set_entity("sun.sun", v("below_horizon"));
         e.load("bench", unit, 0);
         e.run(0, WallClock::default(), 0);
-        let iters = 200_000;
+        let iters: usize = std::env::var("BENCH_ITERS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(200_000);
+        // Built up front: the loop measures the engine, not the benchmark's own formatting.
+        let ids: Vec<String> = (0..n)
+            .map(|i| format!("binary_sensor.motion_{i}"))
+            .collect();
+        let (on, off) = (v("on"), v("off"));
         let t = Instant::now();
         let mut cmds = 0;
         for k in 0..iters {
-            let id = format!("binary_sensor.motion_{}", k % n);
-            e.set_entity(&id, v(if (k / n) % 2 == 0 { "on" } else { "off" }));
+            let value = if (k / n) % 2 == 0 {
+                on.clone()
+            } else {
+                off.clone()
+            };
+            e.set_entity(&ids[k % n], value);
             cmds += e.run(k as i64, WallClock::default(), 0).len();
         }
         let per = t.elapsed().as_nanos() as f64 / iters as f64;

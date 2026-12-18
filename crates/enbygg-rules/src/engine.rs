@@ -10,7 +10,7 @@
 //! The engine is synchronous and deterministic: the caller supplies the time. [`crate::runner`]
 //! drives it from the event bus and a timer.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use serde_json::{Map, Value as Json, json};
@@ -31,7 +31,8 @@ pub struct Command {
 #[derive(Clone, Debug, Default)]
 pub struct EntityValue {
     pub state: String,
-    pub attributes: Map<String, Json>,
+    /// Shared with the state machine: a state change does not copy the attributes.
+    pub attributes: Arc<Map<String, Json>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -62,6 +63,9 @@ struct Instance {
     last_action: Option<i64>,
     /// This instance's entry in `Engine::deadlines`.
     deadline: Option<i64>,
+    /// Entity numbers of `code.inputs` and `code.outputs`.
+    in_ids: Vec<u32>,
+    out_ids: Vec<u32>,
 }
 
 struct UnitState {
@@ -72,6 +76,9 @@ struct UnitState {
     global_outputs: Vec<Binding>,
     last_global_out: Vec<Option<Value>>,
     instances: Vec<Instance>,
+    /// Entity numbers of `global_inputs` and `global_outputs`.
+    gin_ids: Vec<u32>,
+    gout_ids: Vec<u32>,
 }
 
 /// Summary of one program instance, for `automation.*` entities and monitoring.
@@ -92,23 +99,48 @@ pub struct InstanceInfo {
 #[derive(Default)]
 pub struct Engine {
     units: Vec<UnitState>,
-    entities: HashMap<String, EntityValue>,
+    entities: Entities,
     /// RETAIN values to restore when a unit is loaded for the first time: `unit/instance/path`.
     retained: HashMap<String, Value>,
     machine: Machine,
     /// Wall-clock µs at the start of the current run, for `last_action`.
     wall_us: i64,
     // Indices, so a state change touches only the programs that read the entity:
-    /// entity → instances reading it (directly or through a global).
-    readers: HashMap<String, Vec<(usize, usize)>>,
-    /// Entities some program writes.
-    writers: HashSet<String>,
+    /// Entity number → instances reading it (directly or through a global).
+    readers: Vec<Vec<(usize, usize)>>,
+    /// Entity number → whether some program writes it.
+    writers: Vec<bool>,
     /// On-change and event instances waiting to run.
     pending: Vec<(usize, usize)>,
     /// (time, unit, instance) of every running instance's next cycle, timer or time of day.
     deadlines: BTreeSet<(i64, usize, usize)>,
     /// Instances with an event (SINGLE) task.
     singles: Vec<(usize, usize)>,
+    /// Reused between runs, so a run does not allocate.
+    due: Vec<(i64, usize, usize)>,
+}
+
+/// Entity states by number: each entity id is hashed once per change, not once per binding.
+#[derive(Default)]
+struct Entities {
+    ids: HashMap<String, u32>,
+    values: Vec<Option<EntityValue>>,
+}
+
+impl Entities {
+    fn intern(&mut self, entity_id: &str) -> u32 {
+        if let Some(&id) = self.ids.get(entity_id) {
+            return id;
+        }
+        let id = self.values.len() as u32;
+        self.ids.insert(entity_id.to_string(), id);
+        self.values.push(None);
+        id
+    }
+
+    fn get(&self, id: u32) -> Option<&EntityValue> {
+        self.values.get(id as usize)?.as_ref()
+    }
 }
 
 fn key(unit: &str, inst: &str) -> String {
@@ -199,6 +231,8 @@ impl Engine {
                 last_run: None,
                 last_action,
                 deadline: None,
+                in_ids: Vec::new(),
+                out_ids: Vec::new(),
             });
         }
         let last_global_out = match &old {
@@ -222,6 +256,8 @@ impl Engine {
             global_outputs: unit.global_outputs,
             last_global_out,
             instances,
+            gin_ids: Vec::new(),
+            gout_ids: Vec::new(),
         };
         self.units.push(state);
         self.units.sort_by(|a, b| a.name.cmp(&b.name));
@@ -235,20 +271,35 @@ impl Engine {
         self.pending.clear();
         self.deadlines.clear();
         self.singles.clear();
+        // Number every bound entity, then index readers and writers by number.
+        let ents = &mut self.entities;
+        let ids = |ents: &mut Entities, bs: &[Binding]| -> Vec<u32> {
+            bs.iter().map(|b| ents.intern(&b.entity)).collect()
+        };
+        for u in &mut self.units {
+            u.gin_ids = ids(ents, &u.global_inputs);
+            u.gout_ids = ids(ents, &u.global_outputs);
+            for inst in &mut u.instances {
+                inst.in_ids = ids(ents, &inst.spec.code.inputs);
+                inst.out_ids = ids(ents, &inst.spec.code.outputs);
+            }
+        }
+        let n = ents.values.len();
+        self.readers.resize_with(n, Vec::new);
+        self.writers.resize(n, false);
         for (ui, u) in self.units.iter_mut().enumerate() {
-            for b in &u.global_outputs {
-                self.writers.insert(b.entity.clone());
+            for &id in &u.gout_ids {
+                self.writers[id as usize] = true;
             }
             for (ii, inst) in u.instances.iter_mut().enumerate() {
-                let code = &inst.spec.code;
-                for b in code.inputs.iter().chain(&u.global_inputs) {
-                    let r = self.readers.entry(b.entity.clone()).or_default();
+                for &id in inst.in_ids.iter().chain(&u.gin_ids) {
+                    let r = &mut self.readers[id as usize];
                     if r.last() != Some(&(ui, ii)) {
                         r.push((ui, ii));
                     }
                 }
-                for b in &code.outputs {
-                    self.writers.insert(b.entity.clone());
+                for &id in &inst.out_ids {
+                    self.writers[id as usize] = true;
                 }
                 inst.deadline = None;
                 if inst.status != Status::Running {
@@ -306,16 +357,10 @@ impl Engine {
 
     /// Record an entity's new state. Returns whether any program reads or writes it.
     pub fn set_entity(&mut self, entity_id: &str, value: Option<EntityValue>) -> bool {
-        match value {
-            Some(v) => {
-                self.entities.insert(entity_id.to_string(), v);
-            }
-            None => {
-                self.entities.remove(entity_id);
-            }
-        }
-        let mut used = self.writers.contains(entity_id);
-        if let Some(readers) = self.readers.get(entity_id) {
+        let id = self.entities.intern(entity_id) as usize;
+        self.entities.values[id] = value;
+        let mut used = self.writers.get(id).copied().unwrap_or(false);
+        if let Some(readers) = self.readers.get(id).filter(|r| !r.is_empty()) {
             used = true;
             for &(ui, ii) in readers {
                 let inst = &mut self.units[ui].instances[ii];
@@ -332,7 +377,10 @@ impl Engine {
 
     /// Whether `entity_id` is bound in any loaded program.
     pub fn uses_entity(&self, entity_id: &str) -> bool {
-        self.readers.contains_key(entity_id) || self.writers.contains(entity_id)
+        self.entities.ids.get(entity_id).is_some_and(|&id| {
+            self.readers.get(id as usize).is_some_and(|r| !r.is_empty())
+                || self.writers.get(id as usize).copied().unwrap_or(false)
+        })
     }
 
     /// The earliest time something is due: a cyclic task, a timer or a time of day.
@@ -351,14 +399,13 @@ impl Engine {
         self.wall_us = wall_us;
         let mut commands = Vec::new();
         // Event (SINGLE) tasks can be triggered by other programs' outputs: iterate a few rounds.
+        let mut due = std::mem::take(&mut self.due);
         for round in 0..4 {
-            let mut due: Vec<(i64, usize, usize)> = Vec::new();
-            let running = |units: &[UnitState], ui: usize, ii: usize| {
-                units[ui].instances[ii].status == Status::Running
-            };
-            for (ui, ii) in std::mem::take(&mut self.pending) {
-                if running(&self.units, ui, ii) {
-                    due.push((self.units[ui].instances[ii].spec.task.priority, ui, ii));
+            due.clear();
+            for (ui, ii) in self.pending.drain(..) {
+                let inst = &self.units[ui].instances[ii];
+                if inst.status == Status::Running {
+                    due.push((inst.spec.task.priority, ui, ii));
                 }
             }
             if round == 0 {
@@ -394,10 +441,11 @@ impl Engine {
             // IEC: lower PRIORITY numbers run first; equal priorities in declaration order.
             due.sort_unstable();
             due.dedup();
-            for (_, ui, ii) in due {
+            for &(_, ui, ii) in &due {
                 self.cycle(ui, ii, now, clock, &mut commands);
             }
         }
+        self.due = due;
         commands
     }
 
@@ -416,8 +464,8 @@ impl Engine {
         let code = inst.spec.code.clone();
 
         // 1. Input image.
-        for b in &code.inputs {
-            if let Some(v) = read_binding(b, self.entities.get(&b.entity))
+        for (b, &id) in code.inputs.iter().zip(&inst.in_ids) {
+            if let Some(v) = read_binding(b, self.entities.get(id))
                 && let Addr::Rel(slot) = b.addr
                 && let Some(s) = inst.slots.get_mut(slot as usize)
             {
@@ -488,7 +536,7 @@ impl Engine {
                 v,
                 inst.last_out[i].as_ref(),
                 first,
-                self.entities.get(&b.entity),
+                self.entities.get(inst.out_ids[i]),
             ) {
                 out.push(req);
             }
@@ -504,7 +552,7 @@ impl Engine {
                 v,
                 u.last_global_out[i].as_ref(),
                 u.last_global_out[i].is_none(),
-                self.entities.get(&b.entity),
+                self.entities.get(u.gout_ids[i]),
             ) {
                 out.push(req);
             }
@@ -731,9 +779,9 @@ fn carry_over(old_info: &[SlotInfo], old: &[Value], new_info: &[SlotInfo], new: 
     }
 }
 
-fn refresh_global_inputs(u: &mut UnitState, entities: &HashMap<String, EntityValue>) {
-    for b in &u.global_inputs {
-        if let Some(v) = read_binding(b, entities.get(&b.entity))
+fn refresh_global_inputs(u: &mut UnitState, entities: &Entities) {
+    for (b, &id) in u.global_inputs.iter().zip(&u.gin_ids) {
+        if let Some(v) = read_binding(b, entities.get(id))
             && let Addr::Glob(g) = b.addr
             && let Some(s) = u.globals.get_mut(g as usize)
         {
@@ -772,37 +820,45 @@ const TRUTHY: &[&str] = &[
 /// (entity missing, unavailable or not convertible).
 fn read_binding(b: &Binding, e: Option<&EntityValue>) -> Option<Value> {
     let e = e?;
-    let raw: Json = match &b.kind {
-        BindKind::Attribute(a) => e.attributes.get(a)?.clone(),
+    match &b.kind {
+        BindKind::Attribute(a) => from_json(b, e.attributes.get(a)?),
         _ => {
             if matches!(e.state.as_str(), "unavailable" | "unknown") && b.ty != Ty::String {
                 return None;
             }
-            Json::String(e.state.clone())
+            from_text(b, &e.state)
         }
-    };
-    let text = match &raw {
-        Json::String(s) => s.clone(),
-        other => other.to_string(),
-    };
+    }
+}
+
+/// An attribute value: numbers and booleans directly, everything else as text.
+fn from_json(b: &Binding, raw: &Json) -> Option<Value> {
+    match (raw, &b.kind, b.ty) {
+        (_, BindKind::StateIs(_), _) | (Json::String(_), _, _) => match raw {
+            Json::String(s) => from_text(b, s),
+            other => from_text(b, &other.to_string()),
+        },
+        (Json::Bool(v), _, Ty::Bool) => Some(Value::Bool(*v)),
+        (Json::Number(n), _, Ty::Bool) => Some(Value::Bool(n.as_f64().is_some_and(|f| f != 0.0))),
+        (Json::Number(n), _, ty) if !matches!(ty, Ty::String | Ty::Tod | Ty::Time) => {
+            Some(ty.normalize(Value::Real(n.as_f64()?)))
+        }
+        (Json::Bool(v), _, ty) if !matches!(ty, Ty::String | Ty::Tod | Ty::Time) => {
+            Some(ty.normalize(Value::Real(f64::from(u8::from(*v)))))
+        }
+        (other, _, _) => from_text(b, &other.to_string()),
+    }
+}
+
+/// A state or text attribute, without allocating except for STRING variables.
+fn from_text(b: &Binding, text: &str) -> Option<Value> {
     Some(match (&b.kind, b.ty) {
         (BindKind::StateIs(want), _) => Value::Bool(text.eq_ignore_ascii_case(want)),
-        (_, Ty::Bool) => Value::Bool(match raw {
-            Json::Bool(v) => v,
-            Json::Number(n) => n.as_f64().is_some_and(|f| f != 0.0),
-            _ => TRUTHY.contains(&text.to_ascii_lowercase().as_str()),
-        }),
+        (_, Ty::Bool) => Value::Bool(TRUTHY.iter().any(|t| text.eq_ignore_ascii_case(t))),
         (_, Ty::String) => Value::Str(Arc::from(text)),
-        (_, Ty::Tod) => Value::Time(parse_tod(&text)?),
+        (_, Ty::Tod) => Value::Time(parse_tod(text)?),
         (_, Ty::Time) => Value::Time((text.trim().parse::<f64>().ok()? * 1e6).round() as i64),
-        (_, ty) => {
-            let f: f64 = match raw {
-                Json::Number(n) => n.as_f64()?,
-                Json::Bool(v) => f64::from(u8::from(v)),
-                _ => text.trim().parse().ok()?,
-            };
-            ty.normalize(Value::Real(f))
-        }
+        (_, ty) => ty.normalize(Value::Real(text.trim().parse().ok()?)),
     })
 }
 
