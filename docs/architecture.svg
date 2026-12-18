@@ -1,0 +1,232 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1000" viewBox="0 -10 1200 1000" role="img" aria-label="enbygg architecture: HA frontend, Companion app and scripts talk to one enbygg binary over HA's WebSocket and REST API. Inside, the API edge calls the kernel; the kernel's event bus connects the state machine, services, registries and typed domains to the rules engine on the left and the plugin host on the right. Plugins, built in or sandboxed in WebAssembly, talk to a P1 meter and an IKEA DIRIGERA hub; registries are saved to config/.storage. MQTT and Zigbee2MQTT are next.">
+  <style>
+  svg { --bg:#ffffff; --ink:#1d1613; --mute:#6b5d57; --panel:#f5efeb; --box:#ffffff; --line:#d9ccc5; --rust:#B7410E; --rust-soft:#fbe3d6; color:var(--ink); }
+  @media (prefers-color-scheme: dark) {
+    svg { --bg:#15110f; --ink:#f3ece8; --mute:#b3a49d; --panel:#211a17; --box:#2c2420; --line:#4a3d37; --rust:#e5703a; --rust-soft:#40241a; }
+  }
+  .bg{fill:var(--bg)}
+  .pn{fill:var(--panel);stroke:var(--line);stroke-width:1.5}
+  .bx{fill:var(--box);stroke:var(--line);stroke-width:1.5}
+  .ac{fill:var(--rust)}
+  .acs{fill:var(--rust-soft);stroke:var(--rust);stroke-width:1.5}
+  .dash{fill:none;stroke:var(--mute);stroke-width:1.5;stroke-dasharray:6 5}
+  .wasm{fill:var(--box);stroke:var(--rust);stroke-width:1.5;stroke-dasharray:7 4}
+  .ln{fill:none;stroke:var(--mute);stroke-width:1.6}
+  .bus{fill:none;stroke:var(--rust);stroke-width:9;stroke-linecap:round}
+  text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,Helvetica,Arial,sans-serif}
+  .t{fill:var(--ink);font-weight:600;font-size:15px}
+  .h{fill:var(--ink);font-weight:700;font-size:17px}
+  .s{fill:var(--mute);font-weight:500;font-size:12.5px}
+  .w{fill:#fff;font-weight:600;font-size:13px}
+  .r{fill:var(--rust);font-weight:600;font-size:13px}
+  .dev{fill:var(--box);stroke:var(--ink);stroke-width:1.6}
+  .scr{fill:var(--panel);stroke:var(--line)}
+</style>
+  <rect class="bg" x="0" y="-10" width="1200" height="1000" rx="18"/>
+  <defs>
+    <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+
+  <!-- Clients -->
+  <g>
+    <rect class="dev" x="300" y="22" width="250" height="138" rx="12"/>
+    <line x1="300" y1="46" x2="550" y2="46" stroke="currentColor" stroke-width="1.6"/>
+    <circle cx="316" cy="34" r="4" class="ac"/><circle cx="330" cy="34" r="4" class="ac" opacity=".55"/><circle cx="344" cy="34" r="4" class="ac" opacity=".3"/>
+    <rect class="scr" x="312" y="56" width="60" height="94" rx="6"/>
+    <rect class="acs" x="382" y="56" width="74" height="44" rx="7"/>
+    <rect class="scr" x="464" y="56" width="74" height="44" rx="7"/>
+    <rect class="scr" x="382" y="106" width="156" height="44" rx="7"/>
+    <circle cx="398" cy="72" r="7" class="ac"/>
+    <rect x="410" y="68" width="36" height="7" rx="3.5" class="ac" opacity=".7"/>
+    <path d="M390 136 l18 -12 l18 8 l18 -16 l18 10 l18 -14 l18 6 l20 -10" class="ln" style="stroke:var(--rust)"/>
+    <text class="t" x="425" y="184" text-anchor="middle">HA frontend</text>
+    <text class="s" x="425" y="202" text-anchor="middle">official, unchanged</text>
+
+    <rect class="dev" x="586" y="18" width="82" height="146" rx="16"/>
+    <rect class="scr" x="595" y="34" width="64" height="112" rx="6"/>
+    <rect class="acs" x="602" y="44" width="50" height="26" rx="5"/>
+    <rect class="scr" x="602" y="76" width="50" height="26" rx="5"/>
+    <rect class="scr" x="602" y="108" width="50" height="26" rx="5"/>
+    <rect x="615" y="152" width="24" height="4" rx="2" fill="currentColor"/>
+    <text class="t" x="627" y="184" text-anchor="middle">Companion app</text>
+    <text class="s" x="627" y="202" text-anchor="middle">phone, tablet</text>
+
+    <rect class="dev" x="706" y="22" width="194" height="138" rx="12" style="fill:#1d1613;stroke:#1d1613"/>
+    <text x="722" y="54" class="w" style="fill:#f5b58c">$ curl /api/states</text>
+    <text x="722" y="78" class="w" style="fill:#d9ccc5;font-weight:500">[{"entity_id":</text>
+    <text x="722" y="98" class="w" style="fill:#d9ccc5;font-weight:500">  "light.hall",</text>
+    <text x="722" y="118" class="w" style="fill:#d9ccc5;font-weight:500">  "state": "on" }]</text>
+    <rect x="722" y="132" width="10" height="16" fill="#e5703a"/>
+    <text class="t" x="803" y="184" text-anchor="middle">Scripts and tools</text>
+    <text class="s" x="803" y="202" text-anchor="middle">REST, WebSocket</text>
+  </g>
+
+  <!-- client link -->
+  <line x1="600" y1="214" x2="600" y2="262" stroke="currentColor" stroke-width="2" marker-start="url(#ar)" marker-end="url(#ar)"/>
+  <text class="r" x="616" y="244">WebSocket + REST, HA's own wire format</text>
+
+  <!-- Server housing -->
+  <rect x="40" y="270" width="1120" height="470" rx="24" class="pn" style="stroke:var(--rust);stroke-width:3"/>
+  <g transform="translate(64 286) scale(0.055)">
+    <rect width="512" height="512" rx="112" class="ac"/>
+    <path d="M88 252 L256 108 L424 252" fill="none" stroke="#fff" stroke-width="40" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M140 230 V400 H372 V230" fill="none" stroke="#fff" stroke-width="40" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="190" y="314" width="62" height="50" rx="8" fill="#fff"/>
+    <rect x="260" y="314" width="62" height="50" rx="8" fill="#fff"/>
+    <rect x="225" y="256" width="62" height="50" rx="8" fill="#F5B58C"/>
+  </g>
+  <text class="h" x="102" y="309">enbygg</text>
+  <text class="s" x="168" y="309">one binary, 6.4 MB, about 9 MiB of memory running</text>
+
+  <!-- API edge -->
+  <rect class="bx" x="64" y="330" width="1072" height="76" rx="14"/>
+  <text class="h" x="84" y="362">API edge</text>
+  <text class="s" x="84" y="382">enbygg-ha-api</text>
+  <g>
+    <rect class="pn" x="244" y="344" width="160" height="48" rx="10"/>
+    <text class="t" x="324" y="365" text-anchor="middle">Login and tokens</text>
+    <text class="s" x="324" y="383" text-anchor="middle">HA's login flow</text>
+    <rect class="pn" x="422" y="344" width="160" height="48" rx="10"/>
+    <text class="t" x="502" y="365" text-anchor="middle">WebSocket, REST</text>
+    <text class="s" x="502" y="383" text-anchor="middle">compressed state diffs</text>
+    <rect class="pn" x="600" y="344" width="160" height="48" rx="10"/>
+    <text class="t" x="680" y="365" text-anchor="middle">Frontend files</text>
+    <text class="s" x="680" y="383" text-anchor="middle">rust theme, logo</text>
+    <rect class="pn" x="778" y="344" width="160" height="48" rx="10"/>
+    <text class="t" x="858" y="365" text-anchor="middle">Settings pages</text>
+    <text class="s" x="858" y="383" text-anchor="middle">entities, devices, areas</text>
+    <rect class="pn" x="956" y="344" width="160" height="48" rx="10"/>
+    <text class="t" x="1036" y="365" text-anchor="middle">Templates</text>
+    <text class="s" x="1036" y="383" text-anchor="middle">Jinja, minijinja</text>
+  </g>
+
+  <!-- API to kernel -->
+  <line x1="560" y1="408" x2="560" y2="440" class="ln" marker-end="url(#ar)" style="color:var(--mute)"/>
+  <line x1="640" y1="440" x2="640" y2="408" class="ln" marker-end="url(#ar)" style="color:var(--mute)"/>
+  <text class="s" x="548" y="428" text-anchor="end">service calls</text>
+  <text class="s" x="652" y="428">state events</text>
+
+  <!-- Rules panel -->
+  <rect class="bx" x="64" y="444" width="270" height="276" rx="14"/>
+  <text class="h" x="84" y="472">Rules</text>
+  <text class="s" x="84" y="491">enbygg-rules</text>
+  <rect class="acs" x="84" y="504" width="110" height="34" rx="8"/>
+  <text class="r" x="139" y="526" text-anchor="middle">home.rules</text>
+  <rect class="acs" x="202" y="504" width="112" height="34" rx="8"/>
+  <text class="r" x="258" y="526" text-anchor="middle">hall.st</text>
+  <line x1="139" y1="540" x2="180" y2="560" class="ln" marker-end="url(#ar)" style="color:var(--mute)"/>
+  <line x1="258" y1="540" x2="218" y2="560" class="ln" marker-end="url(#ar)" style="color:var(--mute)"/>
+  <rect class="pn" x="84" y="562" width="230" height="40" rx="10"/>
+  <text class="t" x="199" y="587" text-anchor="middle">Compile to one program</text>
+  <line x1="199" y1="604" x2="199" y2="618" class="ln" marker-end="url(#ar)" style="color:var(--mute)"/>
+  <rect class="pn" x="84" y="620" width="230" height="84" rx="10"/>
+  <text class="t" x="100" y="644">Engine</text>
+  <text class="s" x="100" y="663">IEC 61131-3 timers and edges</text>
+  <text class="s" x="100" y="680">wakes only on a change</text>
+  <text class="s" x="100" y="697">about 1 µs per change</text>
+
+  <!-- Kernel -->
+  <rect class="bx" x="360" y="444" width="480" height="276" rx="14"/>
+  <text class="h" x="380" y="472">Kernel</text>
+  <text class="s" x="380" y="491">enbygg-core</text>
+  <rect class="pn" x="380" y="504" width="214" height="72" rx="10"/>
+  <text class="t" x="396" y="530">State machine</text>
+  <text class="s" x="396" y="550">each write swaps a pointer</text>
+  <text class="s" x="396" y="566">readers never copy</text>
+  <rect class="pn" x="606" y="504" width="214" height="72" rx="10"/>
+  <text class="t" x="622" y="530">Services</text>
+  <text class="s" x="622" y="550">each call in its own task</text>
+  <text class="s" x="622" y="566">a panic is an error, not a crash</text>
+  <line x1="487" y1="576" x2="487" y2="604" class="ln"/>
+  <line x1="713" y1="576" x2="713" y2="604" class="ln"/>
+  <line x1="487" y1="618" x2="487" y2="634" class="ln"/>
+  <line x1="713" y1="618" x2="713" y2="634" class="ln"/>
+  <rect class="pn" x="380" y="634" width="214" height="70" rx="10"/>
+  <text class="t" x="396" y="659">Registries</text>
+  <text class="s" x="396" y="678">entities, devices, areas</text>
+  <text class="s" x="396" y="694">your names and rooms</text>
+  <rect class="pn" x="606" y="634" width="214" height="70" rx="10"/>
+  <text class="t" x="622" y="659">Typed domains</text>
+  <text class="s" x="622" y="678">light, switch, sensor,</text>
+  <text class="s" x="622" y="694">binary_sensor, sun</text>
+
+  <!-- Plugin host -->
+  <rect class="bx" x="866" y="444" width="270" height="276" rx="14"/>
+  <text class="h" x="886" y="472">Plugin host</text>
+  <text class="s" x="886" y="491">enbygg-plugin-host</text>
+  <rect class="pn" x="886" y="504" width="230" height="74" rx="10"/>
+  <text class="t" x="902" y="528">Built in, native Rust</text>
+  <rect class="acs" x="902" y="540" width="48" height="26" rx="6"/><text class="r" x="926" y="558" text-anchor="middle">P1</text>
+  <rect class="acs" x="956" y="540" width="86" height="26" rx="6"/><text class="r" x="999" y="558" text-anchor="middle">DIRIGERA</text>
+  <rect class="acs" x="1048" y="540" width="60" height="26" rx="6"/><text class="r" x="1078" y="558" text-anchor="middle">demo</text>
+  <rect class="wasm" x="886" y="590" width="230" height="74" rx="10"/>
+  <text class="t" x="902" y="614">Sandboxed, WebAssembly</text>
+  <text class="s" x="902" y="634">same plugin code, loaded at start</text>
+  <text class="s" x="902" y="651">32 MiB, step limit, allowed hosts</text>
+  <text class="s" x="886" y="692">host does all network I/O,</text>
+  <text class="s" x="886" y="709">restarts a crashed plugin</text>
+
+  <!-- Event bus -->
+  <line x1="316" y1="611" x2="884" y2="611" class="bus"/>
+  <circle cx="316" cy="611" r="9" class="ac"/>
+  <circle cx="884" cy="611" r="9" class="ac"/>
+  <rect x="534" y="597" width="132" height="28" rx="14" class="ac"/>
+  <text class="w" x="600" y="616" text-anchor="middle">event bus</text>
+  <text class="s" x="337" y="600">changes in</text>
+  <text class="s" x="337" y="632">calls out</text>
+  <text class="s" x="863" y="600" text-anchor="end">states in</text>
+  <text class="s" x="863" y="632" text-anchor="end">commands out</text>
+
+  <!-- To the outside -->
+  <path d="M960 742 V800" class="ln" marker-end="url(#ar)" style="color:var(--mute)"/>
+  <path d="M1060 742 V800" class="ln" marker-end="url(#ar)" style="color:var(--mute)"/>
+  <text class="s" x="1072" y="776">TLS pinned</text>
+  <text class="s" x="948" y="776" text-anchor="end">TCP</text>
+  <path d="M760 742 V800" class="dash" marker-end="url(#ar)" style="color:var(--mute)"/>
+  <path d="M487 704 V770 H230 V806" class="ln" marker-end="url(#ar)" style="color:var(--mute)"/>
+  <text class="s" x="246" y="762">saved a second after a change</text>
+
+  <!-- Storage -->
+  <g>
+    <path d="M150 818 v92 a80 18 0 0 0 160 0 v-92" class="bx"/>
+    <ellipse cx="230" cy="818" rx="80" ry="18" class="pn"/>
+    <path d="M150 850 a80 18 0 0 0 160 0" class="ln" style="stroke:var(--line)"/>
+    <path d="M150 880 a80 18 0 0 0 160 0" class="ln" style="stroke:var(--line)"/>
+    <text class="t" x="330" y="846">config/</text>
+    <text class="s" x="330" y="866">enbygg.toml, rules/</text>
+    <text class="s" x="330" y="884">.storage: registries,</text>
+    <text class="s" x="330" y="902">logins, hub tokens</text>
+  </g>
+
+  <!-- Planned -->
+  <rect class="dash" x="668" y="808" width="184" height="112" rx="14"/>
+  <text class="t" x="760" y="846" text-anchor="middle">MQTT</text>
+  <text class="s" x="760" y="866" text-anchor="middle">Zigbee2MQTT, Tasmota</text>
+  <text class="s" x="760" y="884" text-anchor="middle">ESPHome, Matter</text>
+  <text class="r" x="760" y="906" text-anchor="middle">next</text>
+
+  <!-- P1 meter -->
+  <g>
+    <rect class="dev" x="900" y="808" width="116" height="122" rx="10"/>
+    <rect x="914" y="822" width="88" height="36" rx="4" fill="#1d1613"/>
+    <text x="958" y="846" text-anchor="middle" style="fill:#f5b58c;font:600 14px Inter,system-ui,sans-serif">1.42 kW</text>
+    <circle cx="930" cy="878" r="6" class="ac"/>
+    <rect x="944" y="872" width="58" height="12" rx="3" class="scr"/>
+    <rect x="938" y="898" width="40" height="22" rx="4" style="fill:none;stroke:currentColor;stroke-width:1.6"/>
+    <rect x="950" y="904" width="16" height="10" rx="2" fill="currentColor"/>
+    <text class="t" x="958" y="954" text-anchor="middle">P1 meter</text>
+    <text class="s" x="958" y="972" text-anchor="middle">telegrams over TCP</text>
+  </g>
+
+  <!-- DIRIGERA hub -->
+  <g>
+    <ellipse cx="1078" cy="912" rx="58" ry="12" fill="currentColor" opacity=".12"/>
+    <path d="M1030 838 q0 -30 48 -30 q48 0 48 30 v58 q0 16 -48 16 q-48 0 -48 -16 z" class="dev"/>
+    <ellipse cx="1078" cy="838" rx="48" ry="14" class="pn" style="stroke:currentColor;stroke-width:1.6"/>
+    <circle cx="1078" cy="872" r="5" class="ac"/>
+    <text class="t" x="1078" y="954" text-anchor="middle">DIRIGERA hub</text>
+    <text class="s" x="1078" y="972" text-anchor="middle">HTTPS and events</text>
+  </g>
+</svg>

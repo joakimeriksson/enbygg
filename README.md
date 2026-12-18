@@ -9,7 +9,10 @@ engine and plugins (built in or WebAssembly) work: the official HA frontend logs
 entities by area and toggles them, and rules run as `automation.*` entities. Entities, devices and
 areas, and the names and rooms you give them, are kept across restarts in HA's own `.storage`
 format. See [docs/design.md](docs/design.md)
-for the design, comparison with other projects and the roadmap.
+for the design, comparison with other projects and the roadmap, and
+[docs/architecture.md](docs/architecture.md) for a tour of the server.
+
+[![enbygg architecture: the HA frontend and apps talk to one enbygg binary; inside, an API edge, a kernel with an event bus, a rules engine and a plugin host; plugins talk to a P1 meter and an IKEA DIRIGERA hub](docs/architecture.svg)](docs/architecture.md)
 
 ## Rules
 
