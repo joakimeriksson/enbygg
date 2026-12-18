@@ -113,7 +113,16 @@ impl Plugin for Dirigera {
                     self.response(p, result, ctx);
                 }
             }
-            Event::Connected { conn: WS, .. } => {
+            Event::Connected {
+                conn: WS,
+                certificate,
+            } => {
+                // A token from elsewhere (no pairing here): trust on first use now.
+                if self.pin.is_none() && certificate.is_some() {
+                    self.pin = certificate;
+                    ctx.store(json!({"token": self.token, "certificate": self.pin}));
+                    ctx.info("pinned the hub's certificate");
+                }
                 self.request(
                     ctx,
                     Pending::Devices,

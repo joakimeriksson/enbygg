@@ -341,3 +341,24 @@ fn pkce_matches_rfc_7636() {
         "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
     );
 }
+
+/// A token taken from another tool, with no certificate saved: the first connection pins it.
+#[test]
+fn an_imported_token_pins_the_certificate_on_first_connect() {
+    let mut h = Harness::<Dirigera>::new();
+    h.stored = Some(json!({"token": "tok"}));
+    h.start(json!({"host": "10.0.0.5"}));
+    h.send(Event::Connected {
+        conn: WS,
+        certificate: Some(CERT.into()),
+    });
+    assert_eq!(h.stored, Some(json!({"token": "tok", "certificate": CERT})));
+    let Some(Action::WebSocket { tls, .. }) = h
+        .actions
+        .iter()
+        .find(|a| matches!(a, Action::WebSocket { .. }))
+    else {
+        panic!("no connection")
+    };
+    assert_eq!(tls.as_ref().and_then(|t| t.pin.clone()), None, "first connect is unpinned");
+}
