@@ -1,0 +1,23 @@
+[package]
+name = "enbygg-plugin"
+description = "The enbygg plugin SDK: write an integration once, run it natively, sandboxed in WebAssembly, or in tests"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+base64.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+getrandom.workspace = true
+
+# Not the workspace lints: the WebAssembly glue (one small module) needs `unsafe` for raw guest
+# memory, so `unsafe_code` is "deny" here instead of "forbid".
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+unwrap_used = "warn"

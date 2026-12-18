@@ -7,9 +7,13 @@ license.workspace = true
 rust-version.workspace = true
 
 [features]
-default = ["demo", "dirigera"]
+default = ["demo", "dirigera", "p1", "wasm"]
 demo = ["dep:enbygg-demo"]
-dirigera = ["dep:enbygg-dirigera"]
+# Built-in plugins.
+dirigera = ["dep:enbygg-plugin-dirigera"]
+p1 = ["dep:enbygg-plugin-p1"]
+# Running `.wasm` plugins (wasmi).
+wasm = ["enbygg-plugin-host/wasm"]
 
 [dependencies]
 enbygg-core.workspace = true
@@ -17,7 +21,10 @@ enbygg-ha-api.workspace = true
 enbygg-rules.workspace = true
 enbygg-rules-dsl.workspace = true
 enbygg-demo = { workspace = true, optional = true }
-enbygg-dirigera = { workspace = true, optional = true }
+enbygg-plugin-host = { workspace = true, default-features = false }
+enbygg-plugin-dirigera = { workspace = true, optional = true }
+enbygg-plugin-p1 = { workspace = true, optional = true }
+serde_json.workspace = true
 serde.workspace = true
 tokio.workspace = true
 toml.workspace = true

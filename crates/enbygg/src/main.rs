@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! enbygg [--config DIR] [--frontend DIR] [--port N] [--safe-mode] [--verbose]
-//! enbygg pair-dirigera HOST [--config DIR]
+//! enbygg plugins
 //! ```
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -26,7 +26,11 @@ struct Config {
     http: HttpConfig,
     rules: RulesSection,
     demo: DemoConfig,
-    /// IKEA DIRIGERA hubs: `[[dirigera]]` sections with a `host`.
+    /// Plugin instances: `[[plugin]]` sections with `use = "p1"` (built in) or
+    /// `wasm = "plugins/x.wasm"`, plus the plugin's own settings.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    plugin: Vec<toml::Table>,
+    /// Older form of `[[plugin]] use = "dirigera"`; still read.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     dirigera: Vec<HubSection>,
 }
@@ -34,6 +38,121 @@ struct Config {
 #[derive(Debug, Deserialize, Serialize)]
 struct HubSection {
     host: String,
+}
+
+/// The plugins compiled into this build.
+#[allow(unused_mut, clippy::vec_init_then_push)]
+fn builtin_plugins() -> Vec<Arc<dyn enbygg_plugin_host::Factory>> {
+    let mut out: Vec<Arc<dyn enbygg_plugin_host::Factory>> = Vec::new();
+    #[cfg(feature = "p1")]
+    out.push(enbygg_plugin_host::native::<enbygg_plugin_p1::P1>());
+    #[cfg(feature = "dirigera")]
+    out.push(enbygg_plugin_host::native::<enbygg_plugin_dirigera::Dirigera>());
+    out
+}
+
+/// Turn `[[plugin]]` (and legacy `[[dirigera]]`) sections into instances. Problems are
+/// returned as messages, and that section is skipped.
+fn plugin_instances(
+    config: &Config,
+    config_dir: &Path,
+) -> (Vec<enbygg_plugin_host::InstanceSpec>, Vec<String>) {
+    let builtins = builtin_plugins();
+    let mut sections: Vec<toml::Table> = config.plugin.clone();
+    for hub in &config.dirigera {
+        let mut t = toml::Table::new();
+        t.insert("use".into(), "dirigera".into());
+        t.insert("host".into(), hub.host.clone().into());
+        sections.push(t);
+    }
+    let mut specs = Vec::new();
+    let mut errors = Vec::new();
+    let mut ids = std::collections::HashSet::new();
+    for (i, t) in sections.into_iter().enumerate() {
+        let n = i + 1;
+        let text = |k: &str| t.get(k).and_then(toml::Value::as_str).map(str::to_string);
+        let (factory, base) = match (text("use"), text("wasm")) {
+            (Some(name), None) => match builtins.iter().find(|f| f.manifest().id == name) {
+                Some(f) => (f.clone(), name),
+                None => {
+                    let known: Vec<String> =
+                        builtins.iter().map(|f| f.manifest().id.clone()).collect();
+                    errors.push(format!(
+                        "plugin #{n}: no built-in plugin \"{name}\" (this build has: {})",
+                        known.join(", ")
+                    ));
+                    continue;
+                }
+            },
+            (None, Some(file)) => match load_wasm(&config_dir.join(&file)) {
+                Ok(f) => {
+                    let id = f.manifest().id.clone();
+                    (f, id)
+                }
+                Err(e) => {
+                    errors.push(format!("plugin #{n} ({file}): {e}"));
+                    continue;
+                }
+            },
+            _ => {
+                errors.push(format!(
+                    "plugin #{n}: set either `use = \"<built-in plugin>\"` or `wasm = \"<file>\"`"
+                ));
+                continue;
+            }
+        };
+        let id = text("id").unwrap_or_else(|| match text("host") {
+            Some(h) => format!("{base}-{h}"),
+            None => base.clone(),
+        });
+        let id = enbygg_plugin_host::instance_id(&id);
+        if !ids.insert(id.clone()) {
+            errors.push(format!(
+                "plugin #{n}: another plugin section already has the id \"{id}\"; give one an `id`"
+            ));
+            continue;
+        }
+        let config = serde_json::to_value(&t).unwrap_or_default();
+        specs.push(enbygg_plugin_host::InstanceSpec {
+            id,
+            factory,
+            config,
+        });
+    }
+    (specs, errors)
+}
+
+#[cfg(feature = "wasm")]
+fn load_wasm(path: &Path) -> Result<Arc<dyn enbygg_plugin_host::Factory>, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(Arc::new(enbygg_plugin_host::Wasm::load(&bytes)?))
+}
+
+#[cfg(not(feature = "wasm"))]
+fn load_wasm(_path: &Path) -> Result<Arc<dyn enbygg_plugin_host::Factory>, String> {
+    Err("this build of enbygg cannot run WebAssembly plugins (feature `wasm`)".into())
+}
+
+/// `enbygg plugins`: what is built in, and how to configure it.
+fn print_plugins() {
+    println!("Built-in plugins (add a [[plugin]] section to enbygg.toml with `use = \"<id>\"`):\n");
+    for f in builtin_plugins() {
+        let m = f.manifest();
+        println!("  {:<10} {} {}: {}", m.id, m.name, m.version, m.description);
+        for c in &m.config {
+            let req = if c.required { "required" } else { "optional" };
+            println!("  {:<10}   {:<8} {req}: {}", "", c.key, c.help);
+        }
+        println!();
+    }
+    println!(
+        "WebAssembly plugins (`wasm = \"plugins/<file>.wasm\"` instead of `use`): {}",
+        if cfg!(feature = "wasm") {
+            "supported"
+        } else {
+            "not in this build"
+        }
+    );
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -144,14 +263,14 @@ struct Args {
 
 #[derive(Debug, PartialEq)]
 enum Command {
-    PairDirigera(String),
+    Plugins,
 }
 
 const USAGE: &str = "\
 enbygg: a minimal Home Assistant core
 
 Usage: enbygg [options]
-       enbygg pair-dirigera HOST [--config DIR]   Pair an IKEA DIRIGERA hub and add it to enbygg.toml
+       enbygg plugins   List the built-in plugins and their settings
 
 Options:
   --config DIR     Configuration directory (default: ./config)
@@ -196,7 +315,7 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Option<Args>, Stri
                 println!("{USAGE}");
                 return Ok(None);
             }
-            "pair-dirigera" => args.command = Some(Command::PairDirigera(value("pair-dirigera")?)),
+            "plugins" => args.command = Some(Command::Plugins),
             other => return Err(format!("unknown option: {other}\n\n{USAGE}")),
         }
     }
@@ -224,45 +343,6 @@ fn load_config(dir: &Path) -> Result<Config, String> {
     }
 }
 
-/// `enbygg pair-dirigera HOST`: pair now, save the credentials, add the hub to enbygg.toml.
-async fn pair_dirigera(args: &Args, host: &str) -> Result<(), String> {
-    #[cfg(feature = "dirigera")]
-    {
-        std::fs::create_dir_all(&args.config_dir)
-            .map_err(|e| format!("{}: {e}", args.config_dir.display()))?;
-        let config = load_config(&args.config_dir)?;
-        let store = enbygg_dirigera::Store::new(&args.config_dir.join(".storage"));
-        println!("Connecting to the DIRIGERA hub at {host}…");
-        let creds =
-            enbygg_dirigera::pair(host, "enbygg", std::time::Duration::from_secs(120), || {
-                println!(
-                    "Now press the action button on the bottom of the hub (waiting 2 minutes)."
-                );
-            })
-            .await
-            .map_err(|e| format!("pairing with {host}: {e}"))?;
-        store
-            .save(host, &creds)
-            .map_err(|e| format!("saving the credentials: {e}"))?;
-        if !config.dirigera.iter().any(|h| h.host == host) {
-            let path = args.config_dir.join(CONFIG_FILE);
-            let mut text = std::fs::read_to_string(&path).unwrap_or_default();
-            if !text.ends_with('\n') && !text.is_empty() {
-                text.push('\n');
-            }
-            text.push_str(&format!("\n[[dirigera]]\nhost = \"{host}\"\n"));
-            std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
-        }
-        println!("Paired. The hub's devices appear the next time enbygg starts.");
-        Ok(())
-    }
-    #[cfg(not(feature = "dirigera"))]
-    {
-        let _ = (args, host);
-        Err("this build of enbygg has no DIRIGERA support (feature `dirigera`)".into())
-    }
-}
-
 async fn run(args: Args) -> Result<(), String> {
     std::fs::create_dir_all(&args.config_dir)
         .map_err(|e| format!("{}: {e}", args.config_dir.display()))?;
@@ -278,19 +358,14 @@ async fn run(args: Args) -> Result<(), String> {
         enbygg_demo::setup(&hass).map_err(|e| format!("demo: {e}"))?;
     }
 
-    if !args.safe_mode && !config.dirigera.is_empty() {
-        #[cfg(feature = "dirigera")]
-        enbygg_dirigera::setup(
-            &hass,
-            &config
-                .dirigera
-                .iter()
-                .map(|h| h.host.clone())
-                .collect::<Vec<_>>(),
-            config_dir.join(".storage"),
-        );
-        #[cfg(not(feature = "dirigera"))]
-        tracing::warn!("enbygg.toml lists DIRIGERA hubs, but this build has no DIRIGERA support");
+    if !args.safe_mode {
+        let (specs, errors) = plugin_instances(&config, &config_dir);
+        for e in errors {
+            tracing::error!("enbygg.toml: {e}");
+        }
+        for spec in specs {
+            enbygg_plugin_host::start(&hass, spec, &config_dir.join(".storage"));
+        }
     }
 
     if config.core.latitude == 0.0 && config.core.longitude == 0.0 {
@@ -369,7 +444,10 @@ fn main() -> ExitCode {
         }
     };
     let result = match args.command {
-        Some(Command::PairDirigera(ref host)) => runtime.block_on(pair_dirigera(&args, host)),
+        Some(Command::Plugins) => {
+            print_plugins();
+            Ok(())
+        }
         None => runtime.block_on(run(args)),
     };
     match result {
@@ -400,30 +478,39 @@ mod tests {
         assert!(args(&["--port", "x"]).is_err());
         assert!(args(&["--bogus"]).is_err());
         assert!(args(&["--config"]).is_err());
-        let a = args(&["pair-dirigera", "10.0.0.5", "--config", "c"])
-            .unwrap()
-            .unwrap();
-        assert_eq!(a.command, Some(Command::PairDirigera("10.0.0.5".into())));
-        assert!(args(&["pair-dirigera"]).is_err());
+        let a = args(&["plugins"]).unwrap().unwrap();
+        assert_eq!(a.command, Some(Command::Plugins));
     }
 
     #[test]
-    fn dirigera_hubs_in_config() {
+    fn plugin_sections_in_config() {
         let dir = tempfile::tempdir().unwrap();
         let first = load_config(dir.path()).unwrap();
-        assert!(first.dirigera.is_empty());
+        assert!(first.plugin.is_empty());
         let text = std::fs::read_to_string(dir.path().join(CONFIG_FILE)).unwrap();
         assert!(
-            !text.contains("dirigera"),
-            "no empty section in the default file"
+            !text.contains("plugin") && !text.contains("dirigera"),
+            "no empty sections"
         );
         std::fs::write(
             dir.path().join(CONFIG_FILE),
-            format!("{text}\n[[dirigera]]\nhost = \"192.168.1.40\"\n"),
+            format!(
+                "{text}\n[[plugin]]\nuse = \"p1\"\nhost = \"10.0.0.9\"\nport = 2001\n\n\
+                 [[plugin]]\nuse = \"nope\"\n\n[[plugin]]\nwasm = \"missing.wasm\"\n\n\
+                 [[plugin]]\nuse = \"p1\"\nhost = \"10.0.0.9\"\n\n\
+                 [[dirigera]]\nhost = \"192.168.1.40\"\n"
+            ),
         )
         .unwrap();
         let c = load_config(dir.path()).unwrap();
-        assert_eq!(c.dirigera[0].host, "192.168.1.40");
+        let (specs, errors) = plugin_instances(&c, dir.path());
+        let ids: Vec<&str> = specs.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, ["p1-10.0.0.9", "dirigera-192.168.1.40"]);
+        assert_eq!(specs[0].config["port"], 2001);
+        assert_eq!(errors.len(), 3, "{errors:?}");
+        assert!(errors[0].contains("no built-in plugin \"nope\""));
+        assert!(errors[1].contains("missing.wasm"));
+        assert!(errors[2].contains("already has the id"));
     }
 
     #[test]

@@ -1,0 +1,23 @@
+[package]
+name = "enbygg-plugin-dirigera"
+description = "enbygg plugin: IKEA DIRIGERA hub (lights, plugs, sensors) over its local API"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+enbygg-plugin.workspace = true
+base64.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+
+# Like the SDK: the WebAssembly export glue needs `unsafe`, so "deny" rather than "forbid".
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+unwrap_used = "warn"

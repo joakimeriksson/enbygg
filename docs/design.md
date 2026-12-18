@@ -89,8 +89,10 @@ Python integrations in-process.
 | `enbygg-rules`, `enbygg-rules-dsl` | Rules engine with IEC 61131-3 Structured Text, and the rules DSL (§7) | M1 (done) |
 | `enbygg-rules-ha` | HA `automations.yaml` import (§7) | M2 |
 | `enbygg-mqtt` | MQTT discovery, Zigbee2MQTT | M1 |
-| `enbygg-wasm` | WASM plugin host | M2 |
-| `enbygg-plugin-proc` | Process plugins, hars plugin protocol | M2 |
+| `enbygg-plugin` | Plugin SDK: events, actions, typed entities, test harness, WebAssembly export (§6) | done |
+| `enbygg-plugin-host` | Runs plugins natively or in wasmi; manifest-checked network, pinned TLS, supervision (§6) | done |
+| `plugins/p1`, `plugins/dirigera` | Example plugins: P1/HAN meters, IKEA DIRIGERA (§6) | done |
+| process runtime | Plugins as separate processes, same events and actions as JSON lines | M2 |
 | `enbygg-recorder` | History: SQLite on a Pi, ring buffer on tiny devices | M3 |
 | `enbygg-esphome`, `enbygg-matter` | Native integrations | M3 |
 
@@ -163,43 +165,131 @@ state to HA's state string and attributes in one place, so every integration get
   (`scripts/fetch-frontend.sh`). `index.html` is rendered once at start. Static files are served
   precompressed.
 
-## 6. Integrations: three ways in
+## 6. Integrations: plugins
 
-1. **Native crates.** For common protocols, compiled in behind features: MQTT and Zigbee2MQTT,
-   ESPHome, Matter (via Matter Server), Hue, IKEA DIRIGERA. They implement the domain traits
-   directly.
+### Coverage: most devices need no plugin of their own
 
-   **IKEA DIRIGERA (`enbygg-dirigera`, done).** It uses the hub's local API, which is unofficial;
-   this follows the community libraries and has not yet been checked against a real hub. Behaviour:
-   - **Pairing:** PKCE plus a press of the hub's action button, either on start or with
-     `enbygg pair-dirigera HOST`.
-   - **TLS:** rustls with *ring*, so no C toolchain is needed. The hub's self-signed certificate is
-     pinned on first use, and a changed certificate is refused with a request to pair again.
-   - **Devices:** lights (on/off, brightness, colour temperature), plugs (plus power and energy),
-     motion, open/close, water-leak, environment and light sensors, and the battery level of
-     everything. Blinds and speakers are not supported yet.
-   - **Events:** live over the hub's WebSocket. Disconnects mark entities `unavailable`, and enbygg
-     reconnects with backoff.
-   - **Cost:** adds about 1.1 MB to the release binary.
+HA grew one integration per vendor (over 2,000). enbygg aims for the same coverage with few
+integrations, in four layers:
 
-   It is tested against a mock hub that speaks the same API.
-2. **WASM plugins (M2)** for the long tail, and safe to install:
-   - Runtime: [wasmi](https://github.com/wasmi-labs/wasmi), an interpreter, not wasmtime. Integration
-     code mostly waits on I/O, so interpreter speed is fine. A much smaller binary is the point, and
-     it must be measured (§10).
-   - **The host provides the networking.** Plugins call host functions for mDNS, UDP, TCP, HTTP, TLS
-     and MQTT. They get no raw sockets.
-   - **Each plugin is scoped by a manifest.** It declares which hosts, ports, service types and entity
-     domains it may use, and the host enforces that.
-   - Fuel and memory limits are per plugin. A trap marks its entities unavailable, and the plugin
-     restarts.
-   - The interface is defined in WIT, but implemented on core WASM modules, because wasmi does not run the
-     component model. That keeps the guest side simple to write in Rust, Go, Zig or AssemblyScript.
+1. **Device types in the core, typed** (§4): light, switch, sensor, binary_sensor now; cover,
+   climate, lock, fan, button, number, select and event next. Every plugin maps onto these, so
+   rules, the UI and the API work for every device unchanged.
+2. **Generic bridges for self-describing protocols**, no per-device code:
+   - **MQTT with HA's discovery format.** The biggest lever: Zigbee2MQTT, Z-Wave JS UI, Tasmota,
+     Valetudo, OpenMQTTGateway and many DIY devices already announce themselves in it.
+   - **ESPHome** (devices list their own entities), **Matter** (standard device types).
+   - One plugin per ecosystem, not per device: Z-Wave JS, Shelly, Hue, DIRIGERA.
+3. **Devices described as config, not code** (planned): "poll this URL or topic, map these JSON
+   fields to these sensors", shareable like Tasmota templates.
+4. **Plugins with code** for vendor APIs, cloud services and anything needing logic.
 
-   This turns hars's reasons for rejecting WASM (binary size, LAN I/O) into the feature that sets us
-   apart: integrations that cannot crash the core or reach beyond what they declared.
-3. **Process plugins (M2)** for Python, Node or heavy code: hars's newline-delimited JSON-RPC protocol
-   (ADR 0011), unchanged, so plugins work in both projects.
+### The plugin model (done)
+
+A plugin is a **state machine that never does I/O** (`enbygg-plugin`, the SDK):
+
+- **Events in:** `start` (its config section and its saved data), `timer`, `command` (for one of
+  its entities), `connected`, `received` (TCP bytes), `message` (WebSocket text), `closed`,
+  `response` (HTTP).
+- **Actions out:** `add_entity`, `update`, `unavailable`, `connect` (TCP, optionally TLS),
+  `send`, `web_socket`, `ws_send`, `close`, `http`, `timer`, `cancel_timer`, `store`, `log`,
+  `notify` (something the user must do, also fired as an `enbygg_plugin_notice` event), `fail`
+  (stop for good, e.g. bad config).
+- **Entities are typed** (`Kind::Light { brightness, color_temp_kelvin }`, `Kind::Sensor {
+  device_class, unit, state_class, precision }`, …) and keyed by the plugin's own stable key.
+  The host registers them as `(plugin id, "instance:key")`, so `entity_id`s and user settings
+  survive restarts.
+
+Because the plugin only exchanges events and actions, the same code runs three ways:
+
+| Runtime | How | Used for |
+|---|---|---|
+| **Native** | compiled into the binary behind a feature | the protocol bridges in layer 2 |
+| **WebAssembly** | `.wasm` run in [wasmi](https://github.com/wasmi-labs/wasmi) | community and long-tail plugins |
+| **Test** | `testing::Harness`: feed events, inspect actions, move a fake clock | every plugin's unit tests |
+
+A process runtime (events and actions as JSON lines over stdin/stdout, for Python or Node) fits
+the same contract and is planned; it replaces the earlier idea of adopting hars's protocol.
+
+The host (`enbygg-plugin-host`) owns everything with side effects:
+
+- **Network on a leash.** Each connection or request is checked against the manifest's
+  `host:port` patterns, with `{key}` filled from the instance config (`"{host}:{port}"`,
+  `"{host}:23"`). Anything else is refused with `not_permitted`, and logged.
+- **TLS pinned on first use.** LAN devices have self-signed certificates. A plugin passes the
+  SHA-256 it pinned, or none to accept once and be told the fingerprint. A mismatch is a
+  `certificate_mismatch` error, never a silent accept. Public CAs are not supported yet.
+- **Limits.** 15 s timeouts; 4 MiB per HTTP body or WebSocket message; idle WebSockets are pinged
+  after 90 s and closed if silent 30 s more. A bounded 256-event queue per instance makes a chatty
+  device slow itself down, not the house.
+- **Supervision.** A panic (native), trap, exhausted fuel (200 M instructions per event) or memory
+  limit (32 MiB, WebAssembly) restarts the instance on a 5 s → 10 min backoff, with its
+  entities `unavailable`. Events from the crashed generation's connections and timers are
+  dropped. `fail` stops the instance and logs where its saved data is.
+- **Saved data.** One JSON document per instance in `.storage/enbygg.plugin.<id>`, mode 0600,
+  written atomically.
+
+**WebAssembly ABI.** Core modules, not the component model (wasmi does not run it). The module
+exports `enbygg_abi`, `enbygg_alloc`, `enbygg_free`, `enbygg_manifest` and
+`enbygg_handle(ptr, len) -> ptr<<32|len`, with events and actions as JSON. Its only import is
+`enbygg.random`. `enbygg_plugin::export!(MyPlugin)` generates all of it; the glue is the
+SDK's only `unsafe`. Plugins build with `--profile wasm` (panic = abort: a panic traps and
+the host restarts it).
+
+**Configuration.** Each `[[plugin]]` section in `enbygg.toml` is one instance: `use = "<id>"`
+for a built-in plugin, or `wasm = "<file>"`; the rest of the section is the plugin's config.
+The instance id is `id`, else `<plugin>-<host>`. `enbygg plugins` lists the built-in plugins
+and their settings.
+
+### Example plugins (done)
+
+**P1/HAN electricity meters (`plugins/p1`).** DSMR telegrams re-sent on TCP by a P1 reader
+(ser2net, ESP dongles, "telnet" gateways):
+- Framing from `/` to `!`, CRC-16/ARC checked (DSMR 2.2's missing CRC accepted), resync after a
+  telegram cut short, 16 KiB cap.
+- 38 OBIS codes: energy import/export (total and per tariff), active and reactive power (total
+  and per phase), voltage, current, power failures, sags and swells; net power (import − export,
+  negative when exporting); tariff; gas, water or heat from M-Bus channels 1–4 by device type.
+  Units in HA's spelling (`m³`, `kvar`), energy as `total_increasing`.
+- Reconnects with 1 s → 60 s backoff; a reader silent for a minute is closed and reopened.
+
+**IKEA DIRIGERA (`plugins/dirigera`).** The hub's local API is unofficial; this follows the
+community libraries:
+- **Pairing:** PKCE (`/oauth/authorize`, then `/oauth/token` polled each second until the action
+  button is pressed, in 5-minute windows). The certificate seen at pairing is pinned.
+- **Devices:** lights (on/off, brightness, colour temperature), plugs (power, energy), motion,
+  open/close, water-leak, environment and light sensors, battery levels as diagnostics. Blinds
+  and speakers are not supported yet.
+- **Events** live over `wss://hub:8443/v1`. Commands are sent one attribute per request, in
+  order, one request in flight per device.
+- **Failures:** disconnects back off 1 s → 60 s; a refused token starts pairing again with the
+  same pin; a changed certificate stops the plugin with instructions.
+
+**Tests.** Both plugins are unit-tested with the harness (20 tests) and end to end through the
+host: P1 against a TCP meter that drops the connection, DIRIGERA against a mock hub over real TLS
+(pairing with the button, control, live events, a different certificate refused before any
+request). Each end-to-end test runs twice, natively and as WebAssembly. The host tests also cover
+a blocked connection and a crashing plugin being restarted. Neither plugin has met real hardware
+yet.
+
+### Measured (MacBook, release build)
+
+| | Native | WebAssembly (wasmi) |
+|---|---|---|
+| P1: one 550-byte telegram → 21 state updates | 63 µs | 1.4 ms |
+| Load and compile the plugin | – | 13 ms |
+| New instance | – | 0.13 ms |
+| Plugin file | – | P1 275 KB, DIRIGERA 306 KB |
+
+At one telegram per second the sandbox costs about 0.14 % of a core here. Most of its time goes to
+JSON (and base64 for bytes) on both sides of the boundary; a binary encoding is the first thing
+to try if a chatty plugin needs it.
+
+- The release binary is 6.3 MB with both plugins and the WebAssembly runtime, 4.8 MB without the
+  runtime, and 4.7 MB with no plugins. The host's network stack (hyper, rustls, tungstenite) is
+  always compiled in for now; gating it is part of the tiny-device budget work.
+- Two P1 instances (one native, one sandboxed) reading a meter: 9.1 MiB resident for the whole
+  server.
 
 ## 7. Automations: one engine, many languages
 
@@ -420,8 +510,8 @@ These are proposed targets, checked in CI from M1:
 The runtime is a single-threaded tokio runtime by default, which is enough for a home and uses less
 memory. A multi-threaded runtime is a build option.
 
-**WASM measurement plan (start of M2):** build the same "hello light" plugin host with wasmi and with
-wasmtime, then record:
+**WASM measurements:** wasmi is in, with first numbers in §6 (+1.5 MB binary, 1.4 ms per P1
+telegram). Still to record against wasmtime:
 
 - binary size added;
 - idle memory with 0, 1 and 10 plugins loaded;
@@ -436,7 +526,7 @@ Pick wasmi unless it misses the tiny budget by more than 2 MiB or its call overh
 |---|---|---|
 | **M0** | Kernel, HA API, auth, demo integration | The official frontend logs in, shows demo entities and toggles them; unit tests pass |
 | **M1** | Persistence, rules engine with Structured Text and the rules DSL (done), live monitoring, MQTT discovery and Zigbee2MQTT, differential test harness | A real Zigbee2MQTT home runs on a Pi with DSL rules; replay tests in CI |
-| **M2** | HA YAML import, UI rule builder and online-monitoring view; WASM plugin host (wasmi), capability manifest, process plugins | An unmodified ST program and an imported HA automation run; a sandboxed WASM integration controls a real device |
+| **M2** | HA YAML import, UI rule builder and online-monitoring view; plugin SDK, WASM plugin host (wasmi) and capability manifest (done), process plugins | An unmodified ST program and an imported HA automation run; a sandboxed WASM integration controls a real device |
 | **M3** | ESPHome, Matter, recorder and history, HA import, plain-English rules | Daily driver for a typical home |
 
 ## 12. Open questions

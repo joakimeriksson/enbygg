@@ -60,29 +60,82 @@ password in the log (set `ENBYGG_ADMIN_PASSWORD` to choose it). Change it under 
 
 ```text
 enbygg [--config DIR] [--frontend DIR] [--port N] [--safe-mode] [--verbose]
+enbygg plugins     # list the built-in plugins and their settings
 ```
 
-## IKEA DIRIGERA
+## Plugins
 
-```sh
-enbygg pair-dirigera 192.168.1.40   # then press the action button on the bottom of the hub
-```
-
-This saves a token in `config/.storage/enbygg.dirigera` and adds the hub to `enbygg.toml`:
+Devices come in through plugins. Each `[[plugin]]` section in `enbygg.toml` starts one instance:
 
 ```toml
-[[dirigera]]
+[[plugin]]
+use = "p1"              # a plugin built into enbygg (`enbygg plugins` lists them)
+host = "192.168.1.60"
+
+[[plugin]]
+wasm = "plugins/my-device.wasm"   # or a WebAssembly plugin, run sandboxed
+host = "192.168.1.70"
+```
+
+A plugin is a state machine written against the [`enbygg-plugin`](crates/enbygg-plugin) SDK:
+events go in (bytes arrived, HTTP reply, timer, a command for one of its entities) and actions
+come out (add an entity, publish a state, connect, send, set a timer). It never does I/O itself,
+so the same code runs compiled in, sandboxed as `.wasm`, or in a test with no network. The host
+checks every connection against the plugin's manifest, pins TLS certificates, and restarts a
+crashed plugin with its entities `unavailable` meanwhile. See [docs/design.md](docs/design.md) §6.
+
+Two plugins are included as examples:
+
+### P1 / HAN electricity meter (`use = "p1"`)
+
+For meters with a P1 or HAN port whose DSMR telegrams are re-sent on TCP by a reader (ser2net,
+ESP-based P1 dongles, "telnet" P1 gateways):
+
+```toml
+[[plugin]]
+use = "p1"
+host = "192.168.1.60"
+port = 23            # default
+# name = "Meter"     # optional prefix for the sensor names
+```
+
+Sensors appear on the first telegram: energy import and export (total and per tariff), power
+import, export and net (`sensor.power` goes negative when exporting), per-phase power, voltage
+and current, reactive power and energy, gas or water from M-Bus sub-meters, tariff and
+power-failure counts. Energy sensors are `total_increasing`, so they work in the energy
+dashboard. Telegrams that fail their CRC are dropped; a reader that goes quiet for a minute is
+reconnected.
+
+### IKEA DIRIGERA (`use = "dirigera"`)
+
+```toml
+[[plugin]]
+use = "dirigera"
 host = "192.168.1.40"
 ```
 
-You can also just add those two lines and start enbygg: it asks for the button press in the log.
+On first start the log (and an `enbygg_plugin_notice` event) asks you to press the action
+button on the bottom of the hub. The token and the hub's certificate are then saved in
+`config/.storage/enbygg.plugin.dirigera-<host>` (readable by you only), and later connections
+accept only that certificate. A refused token starts pairing again; a changed certificate stops
+the plugin and says which file to delete to pair afresh.
 
-- **Devices:** lights, plugs, motion, door/window, water-leak, environment and light sensors appear
-  named as in the IKEA app, so rules can say `sofa lamp on`.
-- **Live updates:** changes arrive over the hub's event stream. Remotes and switches show their
-  battery level.
-- **Security:** the hub's certificate is pinned at pairing, and a different certificate is
-  refused.
+- **Devices:** lights (on/off, brightness, colour temperature), plugs with power and energy,
+  motion, door/window, water-leak, environment and light sensors, and battery levels, named as
+  in the IKEA app, so rules can say `sofa lamp on`. Blinds and speakers are not supported yet.
+- **Live updates** over the hub's event stream; commands go to the hub one attribute at a time,
+  in order.
+- The hub's API is unofficial; the plugin follows the community libraries and is tested against
+  a mock hub over real TLS, not yet against a real hub.
+
+The older `[[dirigera]] host = "…"` form still works.
+
+### Building the WebAssembly versions
+
+```sh
+rustup target add wasm32-unknown-unknown   # once
+scripts/build-plugins.sh                    # dist/plugins/p1.wasm, dist/plugins/dirigera.wasm
+```
 
 ## Layout
 
@@ -92,7 +145,10 @@ You can also just add those two lines and start enbygg: it asks for the button p
 | `crates/enbygg-ha-api` | HA WebSocket and REST APIs, auth, frontend serving |
 | `crates/enbygg-rules` | Rules engine: Structured Text compiler, bytecode VM, IEC function blocks and tasks, runner |
 | `crates/enbygg-rules-dsl` | The `.rules` language, translated to Structured Text |
-| `crates/enbygg-dirigera` | IKEA DIRIGERA hub: pairing, pinned TLS, devices, live events |
+| `crates/enbygg-plugin` | Plugin SDK: events, actions, entity types, test harness, WebAssembly export |
+| `crates/enbygg-plugin-host` | Runs plugins natively or in wasmi; network with manifest checks and pinned TLS; supervision |
+| `plugins/p1` | P1/HAN electricity meters (DSMR telegrams over TCP) |
+| `plugins/dirigera` | IKEA DIRIGERA hub: pairing, devices, live events |
 | `crates/enbygg-demo` | Demo lights, switch, sensors, person and `notify.phone`; the reference integration |
 | `crates/enbygg` | The binary |
 
@@ -102,6 +158,7 @@ You can also just add those two lines and start enbygg: it asks for the button p
 cargo test --workspace
 cargo clippy --workspace --all-targets
 cargo run --release -p enbygg-rules --example bench   # rules engine timing
+scripts/build-plugins.sh   # WebAssembly plugins; the host tests then also run them sandboxed
 ```
 
 End-to-end checks against a running server are in [tests/e2e](tests/e2e).

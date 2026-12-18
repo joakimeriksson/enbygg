@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*"]
+members = ["crates/*", "plugins/*"]
 
 [workspace.package]
 version = "0.1.0"
@@ -12,7 +12,10 @@ rust-version = "1.85"
 enbygg-core = { path = "crates/enbygg-core" }
 enbygg-ha-api = { path = "crates/enbygg-ha-api" }
 enbygg-demo = { path = "crates/enbygg-demo" }
-enbygg-dirigera = { path = "crates/enbygg-dirigera" }
+enbygg-plugin = { path = "crates/enbygg-plugin" }
+enbygg-plugin-host = { path = "crates/enbygg-plugin-host" }
+enbygg-plugin-dirigera = { path = "plugins/dirigera" }
+enbygg-plugin-p1 = { path = "plugins/p1" }
 enbygg-rules = { path = "crates/enbygg-rules" }
 enbygg-rules-dsl = { path = "crates/enbygg-rules-dsl" }
 
@@ -47,3 +50,9 @@ codegen-units = 1
 # Unwind, not abort: a panicking service handler is caught and reported instead of killing the house.
 panic = "unwind"
 strip = true
+
+# Plugins built for WebAssembly: `cargo build --profile wasm --target wasm32-unknown-unknown`.
+# wasm32 has no unwinding; a panic traps, and the host restarts the plugin.
+[profile.wasm]
+inherits = "release"
+panic = "abort"

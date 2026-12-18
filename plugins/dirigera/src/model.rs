@@ -11,8 +11,15 @@
 //!  "room": {"name": "Hall"}}
 //! ```
 
-use enbygg_core::domains::light::{ColorMode, LightFeatures, LightState};
+use enbygg_plugin::EntityState;
 use serde_json::{Map, Value};
+
+/// What a light can do: dimmable, and the colour temperature range in kelvin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LightFeatures {
+    pub brightness: bool,
+    pub color_temp: Option<(u32, u32)>,
+}
 
 /// One entity to create for a device.
 #[derive(Clone, Debug, PartialEq)]
@@ -205,15 +212,15 @@ fn light_features(device: &Value) -> LightFeatures {
     let num = |k: &str| attr(device, k).and_then(Value::as_f64);
     let dimmable = can_receive(device, "lightLevel") || num("lightLevel").is_some();
     let temp = can_receive(device, "colorTemperature") || num("colorTemperature").is_some();
-    if temp {
+    let color_temp = temp.then(|| {
         // The hub reports min/max in mireds order (min is the *higher* kelvin): sort them.
         let a = num("colorTemperatureMin").unwrap_or(2202.0);
         let b = num("colorTemperatureMax").unwrap_or(4000.0);
-        LightFeatures::color_temp(a.min(b).round() as u32, a.max(b).round() as u32)
-    } else if dimmable {
-        LightFeatures::brightness()
-    } else {
-        LightFeatures::onoff()
+        (a.min(b).round() as u32, a.max(b).round() as u32)
+    });
+    LightFeatures {
+        brightness: dimmable || temp,
+        color_temp,
     }
 }
 
@@ -227,27 +234,18 @@ pub fn level_from_brightness(b: u8) -> u8 {
     ((f64::from(b) * 100.0 / 255.0).round() as u8).max(1)
 }
 
-pub fn light_state(device: &Value, f: &LightFeatures) -> LightState {
-    let is_on = attr(device, "isOn").and_then(Value::as_bool);
-    let brightness = if f.supports_brightness() {
-        attr(device, "lightLevel")
-            .and_then(Value::as_f64)
-            .map(brightness_from_level)
-    } else {
-        None
-    };
-    let color_temp_kelvin = if f.supports(ColorMode::ColorTemp) {
-        attr(device, "colorTemperature")
-            .and_then(Value::as_f64)
-            .map(|k| k.round() as u32)
-    } else {
-        None
-    };
-    LightState {
-        is_on,
-        brightness,
-        color_mode: None,
-        color_temp_kelvin,
+pub fn light_state(device: &Value, f: &LightFeatures) -> EntityState {
+    EntityState::Light {
+        on: attr(device, "isOn").and_then(Value::as_bool),
+        brightness: f
+            .brightness
+            .then(|| attr(device, "lightLevel").and_then(Value::as_f64))
+            .flatten()
+            .map(brightness_from_level),
+        color_temp_kelvin: f
+            .color_temp
+            .and(attr(device, "colorTemperature").and_then(Value::as_f64))
+            .map(|k| k.round() as u32),
     }
 }
 
@@ -283,6 +281,7 @@ pub fn merge(device: &mut Value, change: &Value) {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
     use serde_json::json;
@@ -302,15 +301,14 @@ mod tests {
         let ents = entities(&l);
         assert_eq!(ents.len(), 1);
         let Kind::Light(f) = &ents[0].1 else { panic!() };
-        assert!(f.supports(ColorMode::ColorTemp));
+        assert_eq!(f.color_temp, Some((2202, 4000)));
         assert_eq!(
-            (f.min_color_temp_kelvin, f.max_color_temp_kelvin),
-            (2202, 4000)
-        );
-        let s = light_state(&l, f);
-        assert_eq!(
-            (s.is_on, s.brightness, s.color_temp_kelvin),
-            (Some(true), Some(153), Some(2700))
+            light_state(&l, f),
+            EntityState::Light {
+                on: Some(true),
+                brightness: Some(153),
+                color_temp_kelvin: Some(2700)
+            }
         );
         assert_eq!(name(&l), "Hallway");
         assert_eq!(room(&l), Some("Hall"));
