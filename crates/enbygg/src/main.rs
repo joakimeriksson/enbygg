@@ -25,6 +25,8 @@ struct Config {
     core: CoreConfig,
     http: HttpConfig,
     rules: RulesSection,
+    /// `[history]`: what is recorded, how long each resolution is kept, and the size budget.
+    history: enbygg_history::HistoryConfig,
     demo: DemoConfig,
     mqtt: MqttSection,
     /// Plugin instances: `[[plugin]]` sections with `use = "p1"` (built in) or
@@ -385,6 +387,8 @@ async fn run(args: Args) -> Result<(), String> {
     // Before any integration: entities keep their ids, names and areas from last time.
     hass.enable_storage(enbygg_core::storage::Store::new(&config_dir));
     enbygg_core::domains::setup(&hass);
+    // Before any integration, so every state they set is recorded.
+    let history = enbygg_history::start(&hass, &config_dir, config.history.clone());
     if args.safe_mode {
         tracing::warn!("safe mode: no integrations loaded");
     } else if config.demo.enabled {
@@ -459,12 +463,16 @@ async fn run(args: Args) -> Result<(), String> {
         }
     };
 
-    let state = AppState::new(hass.clone(), auth, &config_dir, frontend);
+    let state =
+        AppState::new(hass.clone(), auth, &config_dir, frontend).with_history(history.clone());
     let addr = SocketAddr::new(config.http.bind, args.port.unwrap_or(config.http.port));
     let served = enbygg_ha_api::serve(state, addr, shutdown_signal())
         .await
         .map_err(|e| format!("HTTP server on {addr}: {e}"));
     hass.flush();
+    if let Some(h) = &history {
+        h.flush();
+    }
     #[cfg(feature = "zigbee2mqtt")]
     if let Some((b, _)) = &broker {
         b.flush();

@@ -28,6 +28,9 @@ const PANEL_PATHS: &[&str] = &[
     "climate",
     "home",
     "maintenance",
+    "history",
+    "energy",
+    "graphs",
     "notfound",
     "_my_redirect",
 ];
@@ -222,9 +225,10 @@ fn panel_json(
     })
 }
 
-/// `get_panels`: the panels enbygg backs.
-pub fn panels() -> Value {
-    let list = [
+/// `get_panels`: the panels enbygg backs. History adds HA's history and energy panels, and
+/// enbygg's own graphs.
+pub fn panels(history: bool) -> Value {
+    let mut list = vec![
         panel_json("lovelace", None, None, false, true),
         panel_json("config", Some("mdi:cog"), Some("config"), true, true),
         panel_json("profile", None, None, false, true),
@@ -254,6 +258,32 @@ pub fn panels() -> Value {
             false,
         ),
     ];
+    if history {
+        list.push(panel_json(
+            "history",
+            Some("mdi:chart-box"),
+            Some("history"),
+            false,
+            true,
+        ));
+        list.push(panel_json(
+            "energy",
+            Some("mdi:lightning-bolt"),
+            Some("energy"),
+            false,
+            true,
+        ));
+        let mut graphs = panel_json(
+            "iframe",
+            Some("mdi:chart-areaspline"),
+            Some("Graphs"),
+            false,
+            true,
+        );
+        graphs["url_path"] = "graphs".into();
+        graphs["config"] = json!({"url": "/enbygg/history"});
+        list.push(graphs);
+    }
     let mut m = serde_json::Map::new();
     for p in list {
         if let Some(name) = p["url_path"].as_str() {
@@ -284,7 +314,9 @@ mod tests {
 
     #[test]
     fn panel_list() {
-        let p = panels();
+        let p = panels(true);
+        assert_eq!(p["graphs"]["config"]["url"], "/enbygg/history");
+        assert!(panels(false).get("history").is_none());
         assert_eq!(p["config"]["require_admin"], true);
         assert_eq!(p["lovelace"]["show_in_sidebar"], true);
     }

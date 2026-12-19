@@ -9,7 +9,9 @@ engine and plugins (built in or WebAssembly) work: the official HA frontend logs
 entities by area and toggles them, and rules run as `automation.*` entities. Entities, devices and
 areas, and the names and rooms you give them, are kept across restarts in HA's own `.storage`
 format. Zigbee devices appear through Zigbee2MQTT, read from its own device list, and enbygg can
-be its MQTT broker. See [docs/design.md](docs/design.md)
+be its MQTT broker. History is recorded in a small compressed store (about 2 bytes a reading),
+so HA's history panel and Energy dashboard work, and enbygg's own Graphs page shows any sensor
+over a day or a year. See [docs/design.md](docs/design.md)
 for the design, comparison with other projects and the roadmap, and
 [docs/architecture.md](docs/architecture.md) for a tour of the server.
 
@@ -53,6 +55,42 @@ semantics ([conformance table](docs/design.md#iec-61131-3-conformance)). Errors 
 suggest fixes; a broken file leaves the previous version running. The first start writes examples
 that use the demo's entities. The `rules.monitor` action returns live values of every rule and the
 Structured Text generated from `.rules` files.
+
+## History and graphs
+
+enbygg records every state change in `config/history/`, compressed to about 2 bytes a reading,
+and keeps averages as data gets older: every reading for 30 days, 5-minute averages for a year,
+hourly averages forever. A size budget (1 GB by default) caps it all; when history outgrows it,
+the oldest readings go first. Nothing to purge, no database to repair.
+
+- **Graphs** in the sidebar: pick sensors by name or room, choose a range or drag across a graph
+  to zoom, hover for values. Long ranges show averages with the lowest and highest values as a
+  band; a strip under each graph shows where it is every reading and where averages. CSV
+  download, and how much the history takes.
+- **Energy** and **History** in the sidebar are Home Assistant's own pages, fed from the same
+  store. The Energy page walks you through its setup the first time (later changes:
+  `/config/energy`): a P1 meter's "Energy import" and "Energy export" are the grid connection; plugs with
+  energy sensors are individual devices.
+
+All of it is configurable:
+
+```toml
+[history]
+budget_mb = 1024
+keep_raw = "30d"          # every reading
+keep_5min = "1y"          # 5-minute averages
+keep_hourly = "forever"   # hourly averages
+flush = "1m"              # how often to write; longer is kinder to SD cards
+downsample = "lttb"       # how graphs thin readings: "lttb", "minmax" or "none"
+exclude = ["sensor.*_linkquality"]
+
+[history.entity."sensor.*_power"]
+min_interval = "30s"      # store at most one reading every 30 s (averages still see them all)
+```
+
+To try the graphs with a week of made-up data:
+`cargo run --release -p enbygg-history --example seed_demo -- /tmp/try/config`, then
+`enbygg --config /tmp/try/config`.
 
 ## Quick start
 
@@ -219,6 +257,7 @@ scripts/build-plugins.sh                    # dist/plugins/{p1,dirigera,mqtt}.wa
 |---|---|
 | `crates/enbygg-core` | Kernel: event bus, state machine, services, entity registry, typed domains |
 | `crates/enbygg-ha-api` | HA WebSocket and REST APIs, auth, frontend serving |
+| `crates/enbygg-history` | History: compressed time-series store, downsampling, size budget, statistics, graph queries |
 | `crates/enbygg-rules` | Rules engine: Structured Text compiler, bytecode VM, IEC function blocks and tasks, runner |
 | `crates/enbygg-rules-dsl` | The `.rules` language, translated to Structured Text |
 | `crates/enbygg-plugin` | Plugin SDK: events, actions, entity types, test harness, WebAssembly export |

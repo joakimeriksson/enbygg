@@ -211,6 +211,7 @@ dependencies = [
  "enbygg-core",
  "enbygg-demo",
  "enbygg-ha-api",
+ "enbygg-history",
  "enbygg-mqtt-broker",
  "enbygg-plugin-dirigera",
  "enbygg-plugin-host",
@@ -261,6 +262,8 @@ dependencies = [
  "base64",
  "bcrypt",
  "enbygg-core",
+ "enbygg-history",
+ "jiff",
  "parking_lot",
  "serde",
  "serde_json",
@@ -268,6 +271,20 @@ dependencies = [
  "tempfile",
  "tokio",
  "tower-http",
+ "tracing",
+]
+
+[[package]]
+name = "enbygg-history"
+version = "0.1.0"
+dependencies = [
+ "enbygg-core",
+ "jiff",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
  "tracing",
 ]
 

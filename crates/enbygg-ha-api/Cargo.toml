@@ -8,6 +8,8 @@ rust-version.workspace = true
 
 [dependencies]
 enbygg-core.workspace = true
+enbygg-history.workspace = true
+jiff.workspace = true
 axum.workspace = true
 base64.workspace = true
 bcrypt.workspace = true

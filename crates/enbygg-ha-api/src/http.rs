@@ -17,7 +17,7 @@ use serde_json::{Map, Value, json};
 
 use crate::AppState;
 use crate::auth::{AuthError, User};
-use crate::ws;
+use crate::{history, ws};
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -33,6 +33,15 @@ pub fn routes() -> Router<AppState> {
         .route("/api/events/{event_type}", post(api_fire_event))
         .route("/api/onboarding", get(onboarding))
         .route("/api/websocket", get(ws::handler))
+        .route("/api/history/period", get(history::api_history_period))
+        .route(
+            "/api/history/period/{start}",
+            get(history::api_history_period),
+        )
+        .route("/api/enbygg/history/graph", get(history::api_graph))
+        .route("/api/enbygg/history/entities", get(history::api_entities))
+        .route("/api/enbygg/history/export.csv", get(history::api_export))
+        .route("/enbygg/history", get(history::page))
         .route("/auth/providers", get(providers))
         .route("/auth/login_flow", post(login_flow_start))
         .route(

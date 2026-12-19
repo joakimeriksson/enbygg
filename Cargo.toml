@@ -19,6 +19,7 @@ enbygg-plugin-zigbee2mqtt = { path = "plugins/zigbee2mqtt" }
 enbygg-plugin-host = { path = "crates/enbygg-plugin-host" }
 enbygg-plugin-dirigera = { path = "plugins/dirigera" }
 enbygg-plugin-hue = { path = "plugins/hue" }
+enbygg-history = { path = "crates/enbygg-history" }
 enbygg-plugin-p1 = { path = "plugins/p1" }
 enbygg-rules = { path = "crates/enbygg-rules" }
 enbygg-rules-dsl = { path = "crates/enbygg-rules-dsl" }

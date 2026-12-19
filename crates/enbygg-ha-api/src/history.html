@@ -1,0 +1,582 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Graphs – enbygg</title>
+<link rel="icon" href="/static/icons/favicon-32x32.png">
+<style>
+  :root {
+    --paper: #F5F6F4;
+    --ink: #24282C;
+    --muted: #686F75;
+    --hair: #D7DBD6;
+    --rust: #B7410E;
+    --band: 0.16;
+    --s0: #B7410E; --s1: #3D6889; --s2: #5A7D38; --s3: #B9851A; --s4: #7A4F7D; --s5: #2C8782;
+    --off: #E3E6E2;
+    color-scheme: light dark;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --paper: #1D2125;
+      --ink: #E6E8E6;
+      --muted: #9AA1A6;
+      --hair: #343A40;
+      --rust: #D9622C;
+      --band: 0.22;
+      --s0: #D9622C; --s1: #6E9BC0; --s2: #8DB264; --s3: #D9A743; --s4: #B386B5; --s5: #52B5AE;
+      --off: #2B3136;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--paper); color: var(--ink);
+    font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    font-variant-numeric: tabular-nums;
+  }
+  main { max-width: 1280px; margin: 0 auto; padding: 28px 28px 48px; }
+  header { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 16px 28px; margin-bottom: 18px; }
+  h1 { font-size: 34px; line-height: 1; letter-spacing: -0.03em; font-weight: 700; margin: 0; }
+  .window { color: var(--muted); font-size: 14px; margin-top: 6px; }
+  .ranges { display: flex; gap: 2px; margin-left: auto; flex-wrap: wrap; }
+  button, .chip, input {
+    font: inherit; color: inherit;
+  }
+  .ranges button {
+    border: 1px solid var(--hair); background: transparent; padding: 5px 12px; cursor: pointer;
+    border-radius: 6px;
+  }
+  .ranges button[aria-pressed="true"] { background: var(--ink); color: var(--paper); border-color: var(--ink); }
+  .ranges button:hover:not([aria-pressed="true"]) { border-color: var(--muted); }
+  .tools { display: flex; gap: 8px; }
+  .tools a, .tools button {
+    border: 1px solid var(--hair); background: transparent; padding: 5px 12px; border-radius: 6px;
+    text-decoration: none; cursor: pointer; font-size: 14px; color: inherit;
+  }
+  .tools a:hover, .tools button:hover { border-color: var(--muted); }
+  :focus-visible { outline: 2px solid var(--rust); outline-offset: 2px; }
+
+  .pick { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 10px 0 18px; border-bottom: 1px solid var(--hair); }
+  .chip {
+    display: inline-flex; align-items: center; gap: 7px; border: 1px solid var(--hair);
+    border-radius: 999px; padding: 3px 6px 3px 10px; font-size: 14px; background: transparent;
+  }
+  .chip i { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+  .chip button { border: 0; background: none; cursor: pointer; color: var(--muted); padding: 0 4px; font-size: 16px; line-height: 1; }
+  .add { position: relative; }
+  .add input {
+    border: 1px dashed var(--hair); border-radius: 999px; padding: 4px 12px; width: 230px; background: transparent;
+  }
+  .suggest {
+    position: absolute; z-index: 5; top: 34px; left: 0; width: 360px; max-height: 320px; overflow: auto;
+    background: var(--paper); border: 1px solid var(--hair); border-radius: 8px; padding: 4px;
+    box-shadow: 0 8px 24px rgba(0,0,0,0.12);
+  }
+  .suggest button {
+    display: flex; width: 100%; justify-content: space-between; gap: 12px; text-align: left;
+    border: 0; background: none; padding: 6px 8px; border-radius: 5px; cursor: pointer;
+  }
+  .suggest button:hover, .suggest button.on { background: var(--off); }
+  .suggest small { color: var(--muted); white-space: nowrap; }
+
+  .chart { padding: 22px 0 10px; border-bottom: 1px solid var(--hair); }
+  .chart h2 { font-size: 15px; font-weight: 600; margin: 0 0 6px; display: flex; gap: 10px; align-items: baseline; }
+  .chart h2 span { color: var(--muted); font-weight: 400; }
+  .legend { display: flex; flex-wrap: wrap; gap: 4px 22px; margin: 0 0 6px; font-size: 14px; }
+  .legend div { display: flex; align-items: baseline; gap: 7px; }
+  .legend i { width: 14px; height: 3px; border-radius: 2px; display: inline-block; transform: translateY(-3px); }
+  .legend b { font-weight: 600; }
+  .legend .v { color: var(--muted); }
+  svg { display: block; width: 100%; overflow: visible; user-select: none; touch-action: pan-y; }
+  .grid line { stroke: var(--hair); stroke-width: 1; }
+  .axis text { fill: var(--muted); font-size: 12px; }
+  .line { fill: none; stroke-width: 1.8; stroke-linejoin: round; stroke-linecap: round; }
+  .band { stroke: none; opacity: var(--band); }
+  .cross { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 3 3; visibility: hidden; }
+  svg:hover .cross { visibility: visible; }
+  .sel { fill: var(--rust); opacity: 0.12; }
+  .res rect { shape-rendering: crispEdges; }
+  .res-raw { fill: var(--ink); opacity: 0.55; }
+  .res-5m { fill: var(--ink); opacity: 0.3; }
+  .res-1h { fill: var(--ink); opacity: 0.14; }
+  .tip {
+    position: fixed; pointer-events: none; z-index: 10; background: var(--ink); color: var(--paper);
+    padding: 7px 10px; border-radius: 6px; font-size: 13px; line-height: 1.5; max-width: min(460px, 92vw);
+  }
+  .tip .t { opacity: 0.75; margin-bottom: 2px; }
+  .tip .r { display: flex; gap: 6px; align-items: center; white-space: nowrap; }
+  .tip i { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+  .tip .range { opacity: 0.7; }
+
+  .timelines { padding: 22px 0 10px; border-bottom: 1px solid var(--hair); }
+  .timelines h2 { font-size: 15px; font-weight: 600; margin: 0 0 10px; }
+  .tl { display: grid; grid-template-columns: 200px 1fr; gap: 12px; align-items: center; margin: 5px 0; font-size: 14px; }
+  .tl .n { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tl svg { height: 20px; }
+  .st-on { fill: var(--rust); }
+  .st-off { fill: var(--off); }
+  .st-other { fill: var(--s1); }
+  .st-gone { fill: url(#hatch); }
+
+  .key { display: flex; flex-wrap: wrap; gap: 6px 22px; color: var(--muted); font-size: 13px; margin-top: 8px; }
+  .key span { display: inline-flex; gap: 6px; align-items: center; }
+  .key i { width: 18px; height: 6px; display: inline-block; border-radius: 1px; }
+
+  .storage { padding-top: 22px; color: var(--muted); font-size: 14px; max-width: 72ch; }
+  .storage h2 { color: var(--ink); font-size: 15px; font-weight: 600; margin: 0 0 8px; }
+  .bar { display: flex; height: 8px; border-radius: 4px; overflow: hidden; background: var(--off); margin: 8px 0 10px; }
+  .bar div { height: 100%; }
+  .empty { padding: 48px 0; max-width: 60ch; }
+  .empty h2 { margin: 0 0 8px; font-size: 20px; }
+  .empty p { color: var(--muted); margin: 0 0 6px; }
+  @media (max-width: 720px) {
+    main { padding: 18px 14px 32px; }
+    h1 { font-size: 28px; }
+    .ranges { margin-left: 0; }
+    .tl { grid-template-columns: 110px 1fr; }
+    .add input { width: 100%; }
+    .suggest { width: min(360px, 90vw); }
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .line { transition: opacity 0.2s; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div>
+      <h1>Graphs</h1>
+      <div class="window" id="window"></div>
+    </div>
+    <div class="ranges" role="group" aria-label="Time range" id="ranges"></div>
+    <div class="tools">
+      <button type="button" id="reset" hidden>Zoom out</button>
+      <a id="csv" href="#" download>Download CSV</a>
+    </div>
+  </header>
+  <div class="pick" id="pick"></div>
+  <div id="charts"></div>
+  <section class="storage" id="storage" hidden></section>
+</main>
+<div class="tip" id="tip" hidden></div>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs><pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+    <rect width="6" height="6" fill="var(--off)"/><line x1="0" y1="0" x2="0" y2="6" stroke="var(--muted)" stroke-width="2"/>
+  </pattern></defs>
+</svg>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const H = 3600e3, D = 24 * H;
+const RANGES = [["1 hour", H], ["24 hours", D], ["7 days", 7 * D], ["30 days", 30 * D], ["1 year", 365 * D]];
+const SERIES = 6;
+const state = { entities: [], all: [], span: D, end: null, zoom: null, data: null, info: null };
+const lang = navigator.language || "en";
+const fmtNum = (v, unit) => {
+  if (v == null || !isFinite(v)) return "–";
+  const a = Math.abs(v);
+  const d = a >= 100 ? 0 : a >= 1 ? 1 : 2;
+  return v.toLocaleString(lang, { maximumFractionDigits: d }) + (unit ? " " + unit : "");
+};
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+
+// Sign-in: the HA frontend's tokens, same origin.
+async function token() {
+  let t;
+  try { t = JSON.parse(localStorage.getItem("hassTokens") || "null"); } catch { t = null; }
+  if (!t) return null;
+  if (t.expires && Date.now() > t.expires - 60e3 && t.refresh_token) {
+    const body = new URLSearchParams({ grant_type: "refresh_token", refresh_token: t.refresh_token, client_id: t.clientId || location.origin + "/" });
+    const r = await fetch("/auth/token", { method: "POST", body });
+    if (r.ok) {
+      const n = await r.json();
+      t.access_token = n.access_token;
+      t.expires = Date.now() + n.expires_in * 1000;
+      localStorage.setItem("hassTokens", JSON.stringify(t));
+    }
+  }
+  return t.access_token;
+}
+async function api(path) {
+  const tk = await token();
+  if (!tk) throw new Error("signin");
+  const r = await fetch(path, { headers: { Authorization: "Bearer " + tk } });
+  if (r.status === 401) throw new Error("signin");
+  if (!r.ok) throw new Error((await r.text()) || r.statusText);
+  return r;
+}
+
+function window_() {
+  if (state.zoom) return state.zoom;
+  const end = state.end ?? Date.now();
+  return [end - state.span, end];
+}
+
+function save() {
+  const h = new URLSearchParams({ e: state.entities.join(","), span: String(state.span) });
+  history.replaceState(null, "", "#" + h);
+  localStorage.setItem("enbyggGraphs", h.toString());
+}
+function restore() {
+  const src = location.hash.slice(1) || localStorage.getItem("enbyggGraphs") || "";
+  const p = new URLSearchParams(src);
+  if (p.get("e")) state.entities = p.get("e").split(",").filter(Boolean);
+  if (+p.get("span")) state.span = +p.get("span");
+}
+
+// Picking entities.
+function nameOf(id) {
+  const e = state.all.find((x) => x.entity_id === id);
+  return (e && (e.name || e.entity_id)) || id;
+}
+function colorOf(id) {
+  return `var(--s${Math.max(0, state.entities.indexOf(id)) % SERIES})`;
+}
+function renderPick() {
+  const pick = $("pick");
+  pick.innerHTML = "";
+  for (const id of state.entities) {
+    const c = document.createElement("span");
+    c.className = "chip";
+    c.innerHTML = `<i style="background:${colorOf(id)}"></i>${esc(nameOf(id))}<button type="button" aria-label="Remove ${esc(nameOf(id))}">×</button>`;
+    c.querySelector("button").onclick = () => { state.entities = state.entities.filter((x) => x !== id); save(); load(); };
+    pick.append(c);
+  }
+  const add = document.createElement("div");
+  add.className = "add";
+  add.innerHTML = `<input type="search" placeholder="Add something to the graph" aria-label="Add an entity" autocomplete="off"><div class="suggest" hidden role="listbox"></div>`;
+  const input = add.querySelector("input"), list = add.querySelector(".suggest");
+  let sel = 0, shown = [];
+  const show = () => {
+    const q = input.value.toLowerCase().trim();
+    shown = state.all
+      .filter((e) => !state.entities.includes(e.entity_id))
+      .filter((e) => !q || (e.name || "").toLowerCase().includes(q) || e.entity_id.includes(q) || (e.area || "").toLowerCase().includes(q))
+      .slice(0, 40);
+    sel = 0;
+    list.innerHTML = shown.length
+      ? shown.map((e, i) => `<button type="button" role="option" data-i="${i}" class="${i === 0 ? "on" : ""}"><span>${esc(e.name || e.entity_id)}</span><small>${esc([e.area, e.unit || (e.numeric ? "" : e.state)].filter(Boolean).join(", "))}</small></button>`).join("")
+      : `<div style="padding:8px;color:var(--muted)">Nothing recorded matches “${esc(input.value)}”.</div>`;
+    list.hidden = false;
+  };
+  const choose = (e) => { if (!e) return; state.entities.push(e.entity_id); save(); load(); };
+  input.onfocus = show;
+  input.oninput = show;
+  input.onkeydown = (ev) => {
+    if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
+      ev.preventDefault();
+      sel = Math.max(0, Math.min(shown.length - 1, sel + (ev.key === "ArrowDown" ? 1 : -1)));
+      list.querySelectorAll("button").forEach((b, i) => b.classList.toggle("on", i === sel));
+    } else if (ev.key === "Enter") { choose(shown[sel]); }
+    else if (ev.key === "Escape") { list.hidden = true; input.blur(); }
+  };
+  list.onmousedown = (ev) => { const b = ev.target.closest("button"); if (b) choose(shown[+b.dataset.i]); };
+  input.onblur = () => setTimeout(() => (list.hidden = true), 150);
+  pick.append(add);
+}
+
+function renderRanges() {
+  const r = $("ranges");
+  r.innerHTML = "";
+  for (const [label, span] of RANGES) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = label;
+    b.setAttribute("aria-pressed", String(!state.zoom && state.span === span));
+    b.onclick = () => { state.span = span; state.zoom = null; state.end = null; save(); load(); };
+    r.append(b);
+  }
+  $("reset").hidden = !state.zoom;
+}
+
+function fmtWindow([a, b]) {
+  const sameDay = new Date(a).toDateString() === new Date(b).toDateString();
+  const d = (t, o) => new Date(t).toLocaleString(lang, o);
+  const long = { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" };
+  if (sameDay) return `${d(a, { weekday: "long", day: "numeric", month: "long" })}, ${d(a, { hour: "2-digit", minute: "2-digit" })} to ${d(b, { hour: "2-digit", minute: "2-digit" })}`;
+  if (b - a > 60 * D) return `${d(a, { day: "numeric", month: "short", year: "numeric" })} to ${d(b, { day: "numeric", month: "short", year: "numeric" })}`;
+  return `${d(a, long)} to ${d(b, long)}`;
+}
+
+// Loading.
+let loading = 0;
+async function load() {
+  renderRanges();
+  renderPick();
+  const win = window_();
+  $("window").textContent = fmtWindow(win);
+  const csvRes = win[1] - win[0] > 7 * D ? "hour" : "raw";
+  $("csv").href = state.entities.length
+    ? `/api/enbygg/history/export.csv?entity_id=${encodeURIComponent(state.entities.join(","))}&start=${Math.round(win[0])}&end=${Math.round(win[1])}&resolution=${csvRes}`
+    : "#";
+  if (!state.entities.length) {
+    $("charts").innerHTML = `<div class="empty"><h2>Pick something to graph</h2><p>Type a room or a sensor's name above, like “temperature” or “kitchen”.</p></div>`;
+    return;
+  }
+  const n = ++loading;
+  const width = Math.max(300, Math.min(1600, $("charts").clientWidth || 900));
+  try {
+    const r = await api(`/api/enbygg/history/graph?entity_id=${encodeURIComponent(state.entities.join(","))}&start=${Math.round(win[0])}&end=${Math.round(win[1])}&points=${width}`);
+    const data = await r.json();
+    if (n !== loading) return;
+    state.data = data;
+    render();
+  } catch (e) {
+    showError(e);
+  }
+}
+
+function showError(e) {
+  $("charts").innerHTML = e.message === "signin"
+    ? `<div class="empty"><h2>Sign in first</h2><p>The graphs use your enbygg sign-in. <a href="/">Open enbygg</a>, sign in, then come back to this page.</p></div>`
+    : `<div class="empty"><h2>The graphs could not be loaded</h2><p>${esc(e.message)}</p></div>`;
+}
+
+// Drawing.
+const PAD = { l: 52, r: 14, t: 8, b: 34 };
+function niceTicks(lo, hi, n) {
+  if (!(hi > lo)) { hi = lo + 1; lo -= 1; }
+  const step0 = (hi - lo) / n, mag = 10 ** Math.floor(Math.log10(step0));
+  const step = [1, 2, 2.5, 5, 10].map((m) => m * mag).find((s) => s >= step0);
+  const out = [];
+  const top = Math.ceil(hi / step - 1e-9) * step;
+  for (let v = Math.floor(lo / step + 1e-9) * step; v <= top + step * 1e-9; v += step) out.push(+v.toFixed(10));
+  return out;
+}
+function timeTicks(a, b, width) {
+  const span = b - a, want = Math.max(2, Math.floor(width / 110));
+  const steps = [60e3, 5 * 60e3, 15 * 60e3, 30 * 60e3, H, 3 * H, 6 * H, 12 * H, D, 2 * D, 7 * D, 14 * D, 30 * D, 91 * D, 182 * D, 365 * D];
+  const step = steps.find((s) => span / s <= want) || 365 * D;
+  const tz = new Date(a).getTimezoneOffset() * 60e3;
+  const out = [];
+  if (step >= 30 * D) {
+    const d = new Date(a); d.setDate(1); d.setHours(0, 0, 0, 0);
+    const months = Math.round(step / (30 * D));
+    while (d.getTime() <= b) { if (d.getTime() >= a) out.push(d.getTime()); d.setMonth(d.getMonth() + months); }
+    return { ticks: out, fmt: { month: "short", year: span > 365 * D ? "numeric" : undefined } };
+  }
+  for (let t = Math.ceil((a - tz) / step) * step + tz; t <= b; t += step) out.push(t);
+  const fmt = step >= D ? { day: "numeric", month: "short" } : { hour: "2-digit", minute: "2-digit" };
+  return { ticks: out, fmt };
+}
+
+function render() {
+  const { lines } = state.data;
+  const win = window_();
+  const charts = $("charts");
+  charts.innerHTML = "";
+  const numeric = lines.filter((l) => l.numeric && l.points?.length);
+  const text = lines.filter((l) => !l.numeric);
+  const none = lines.filter((l) => l.numeric && !l.points?.length).map((l) => l.entity_id);
+  // One chart per unit.
+  const groups = new Map();
+  for (const l of numeric) {
+    const k = l.unit || "";
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(l);
+  }
+  const width = charts.clientWidth;
+  for (const [unit, ls] of groups) charts.append(chart(unit, ls, win, width));
+  if (text.length) charts.append(timelines(text, win, width));
+  const missing = state.entities.filter((e) => !lines.some((l) => l.entity_id === e)).concat(none);
+  if (missing.length) {
+    const p = document.createElement("p");
+    p.className = "window";
+    p.textContent = `Nothing recorded in this window for ${missing.map(nameOf).join(", ")}.`;
+    charts.append(p);
+  }
+}
+
+const RES_TEXT = { raw: "every reading", "5m": "5-minute averages", "1h": "hourly averages" };
+
+function chart(unit, lines, [a, b], width) {
+  const box = document.createElement("section");
+  box.className = "chart";
+  const height = Math.max(180, Math.min(300, Math.round(width * 0.26)));
+  const w = width, h = height;
+  const iw = w - PAD.l - PAD.r, ih = h - PAD.t - PAD.b;
+  let lo = Infinity, hi = -Infinity;
+  for (const l of lines) for (const p of l.points) if (p[0] >= a && p[0] <= b) { lo = Math.min(lo, p[2]); hi = Math.max(hi, p[3]); }
+  if (!isFinite(lo)) { lo = 0; hi = 1; }
+  const padv = (hi - lo) * 0.04 || Math.abs(hi) * 0.05 || 1;
+  const yt = niceTicks(lo - padv, hi + padv, Math.max(3, Math.round(ih / 55)));
+  const y0 = yt[0], y1 = yt[yt.length - 1];
+  const X = (t) => PAD.l + ((t - a) / (b - a)) * iw;
+  const Y = (v) => PAD.t + ih - ((v - y0) / (y1 - y0 || 1)) * ih;
+  const tt = timeTicks(a, b, iw);
+
+  const kinds = new Set(lines.flatMap((l) => l.resolution.map((r) => r[1])));
+  box.innerHTML = `<h2>${esc(unit || "Values")}<span>${esc(lines.length === 1 ? "" : lines.length + " lines")}</span></h2>
+    <div class="legend">${lines.map((l) => {
+      const last = l.points[l.points.length - 1];
+      return `<div><i style="background:${colorOf(l.entity_id)}"></i><b>${esc(l.name || l.entity_id)}</b><span class="v">${fmtNum(last?.[1], l.unit)}</span></div>`;
+    }).join("")}</div>`;
+
+  let svg = `<svg viewBox="0 0 ${w} ${h + 10}" height="${h + 10}" role="img" aria-label="${esc(unit)} over time">`;
+  svg += `<g class="grid">${yt.map((v) => `<line x1="${PAD.l}" x2="${w - PAD.r}" y1="${Y(v)}" y2="${Y(v)}"/>`).join("")}</g>`;
+  svg += `<g class="axis">${yt.map((v) => `<text x="${PAD.l - 8}" y="${Y(v) + 4}" text-anchor="end">${fmtNum(v)}</text>`).join("")}`;
+  svg += tt.ticks.map((t) => `<text x="${X(t)}" y="${h - 12}" text-anchor="middle">${new Date(t).toLocaleString(lang, tt.fmt)}</text>`).join("") + `</g>`;
+  for (const l of lines) {
+    const pts = l.points.filter((p) => p[0] >= a - (b - a) * 0.02 && p[0] <= b + (b - a) * 0.02);
+    const col = colorOf(l.entity_id);
+    // The band: where a point stands for a period, its min and max.
+    const banded = pts.filter((p) => p[3] > p[2]);
+    if (banded.length > 1) {
+      let d = "", run = [];
+      const flush = () => {
+        if (run.length > 1) d += "M" + run.map((p) => `${X(p[0]).toFixed(1)},${Y(p[3]).toFixed(1)}`).join("L") + "L" + run.slice().reverse().map((p) => `${X(p[0]).toFixed(1)},${Y(p[2]).toFixed(1)}`).join("L") + "Z";
+        run = [];
+      };
+      for (const p of pts) { if (p[3] > p[2]) run.push(p); else flush(); }
+      flush();
+      svg += `<path class="band" d="${d}" style="fill:${col}"/>`;
+    }
+    // A step line: a reading holds until the next.
+    const raw = l.resolution.length === 1 && l.resolution[0][1] === "raw";
+    let d = "";
+    pts.forEach((p, i) => {
+      const x = X(p[0]).toFixed(1), y = Y(p[1]).toFixed(1);
+      if (i === 0) d += `M${x},${y}`;
+      else d += raw ? `H${x}V${y}` : `L${x},${y}`;
+    });
+    if (raw && pts.length) d += `H${Math.min(X(b), X(Date.now())).toFixed(1)}`;
+    svg += `<path class="line" d="${d}" style="stroke:${col}"/>`;
+  }
+  // Where the data comes from, as a strip under the plot.
+  const ry = PAD.t + ih + 4;
+  svg += `<g class="res">`;
+  const segs = lines[0].resolution.map((r, i, arr) => [Math.max(a, r[0]), i + 1 < arr.length ? arr[i + 1][0] : b, r[1]]);
+  for (const [s, e, k] of segs) if (e > s) svg += `<rect class="res-${k}" x="${X(s)}" y="${ry}" width="${Math.max(1, X(e) - X(s))}" height="3"><title>${RES_TEXT[k]}</title></rect>`;
+  svg += `</g>`;
+  svg += `<line class="cross" y1="${PAD.t}" y2="${PAD.t + ih}" x1="-10" x2="-10"/><rect class="sel" x="0" y="${PAD.t}" width="0" height="${ih}"/>`;
+  svg += `<rect class="hit" x="${PAD.l}" y="${PAD.t}" width="${iw}" height="${ih}" fill="transparent"/></svg>`;
+  box.insertAdjacentHTML("beforeend", svg);
+  const key = [...kinds].sort().map((k) => `<span><i class="res-${k}" style="background:currentColor;opacity:${{ raw: 0.55, "5m": 0.3, "1h": 0.14 }[k]}"></i>${RES_TEXT[k][0].toUpperCase() + RES_TEXT[k].slice(1)}</span>`);
+  if (lines.some((l) => l.points.some((p) => p[3] > p[2]))) key.push(`<span><i style="background:var(--s0);opacity:var(--band);height:10px"></i>Lowest to highest in each period</span>`);
+  box.insertAdjacentHTML("beforeend", `<div class="key">${key.join("")}</div>`);
+  interact(box.querySelector("svg"), lines, { X, a, b, iw, w });
+  return box;
+}
+
+function interact(svg, lines, { a, b, iw, w }) {
+  const cross = svg.querySelector(".cross"), sel = svg.querySelector(".sel"), hit = svg.querySelector(".hit");
+  const tip = $("tip");
+  const toT = (ev) => {
+    const r = svg.getBoundingClientRect();
+    const x = ((ev.clientX - r.left) / r.width) * w;
+    return { x, t: a + ((x - PAD.l) / iw) * (b - a) };
+  };
+  let drag = null;
+  hit.addEventListener("pointermove", (ev) => {
+    const { x, t } = toT(ev);
+    cross.setAttribute("x1", x); cross.setAttribute("x2", x);
+    if (drag != null) {
+      sel.setAttribute("x", Math.min(drag.x, x)); sel.setAttribute("width", Math.abs(x - drag.x));
+    }
+    const rows = lines.map((l) => {
+      let best = null;
+      for (const p of l.points) { if (p[0] <= t) best = p; else break; }
+      if (!best) best = l.points[0];
+      return { l, p: best };
+    });
+    tip.innerHTML = `<div class="t">${new Date(t).toLocaleString(lang, { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}</div>` +
+      rows.map(({ l, p }) => `<div class="r"><i style="background:${colorOf(l.entity_id)}"></i>${esc(l.name || l.entity_id)}: <b>${fmtNum(p?.[1], l.unit)}</b>${p && p[3] > p[2] ? ` <span class="range">(${fmtNum(p[2])} to ${fmtNum(p[3])})</span>` : ""}</div>`).join("");
+    tip.hidden = false;
+    const tx = Math.min(ev.clientX + 14, innerWidth - tip.offsetWidth - 8);
+    tip.style.left = tx + "px"; tip.style.top = ev.clientY + 14 + "px";
+  });
+  hit.addEventListener("pointerleave", () => { tip.hidden = true; cross.setAttribute("x1", -10); cross.setAttribute("x2", -10); });
+  hit.addEventListener("pointerdown", (ev) => { drag = toT(ev); hit.setPointerCapture(ev.pointerId); });
+  hit.addEventListener("pointerup", (ev) => {
+    const d = drag; drag = null;
+    sel.setAttribute("width", 0);
+    if (!d) return;
+    const e = toT(ev);
+    // Drag across to zoom in.
+    if (Math.abs(e.x - d.x) > 8) {
+      const [s, t] = [Math.min(d.t, e.t), Math.max(d.t, e.t)];
+      if (t - s > 60e3) { state.zoom = [s, t]; load(); }
+    }
+  });
+  hit.addEventListener("dblclick", () => { if (state.zoom) { state.zoom = null; load(); } });
+}
+
+function timelines(lines, [a, b], width) {
+  const box = document.createElement("section");
+  box.className = "timelines";
+  box.innerHTML = `<h2>On and off</h2>`;
+  const iw = Math.max(100, width - (width < 720 ? 122 : 212));
+  const X = (t) => ((Math.max(a, Math.min(b, t)) - a) / (b - a)) * iw;
+  for (const l of lines) {
+    const row = document.createElement("div");
+    row.className = "tl";
+    const st = l.states || [];
+    let rects = "";
+    st.forEach(([t, s], i) => {
+      const e = i + 1 < st.length ? st[i + 1][0] : Math.min(b, Date.now());
+      const cls = s === "on" || s === "open" || s === "home" || s === "playing" ? "st-on" : s === "off" || s === "closed" || s === "not_home" || s === "idle" ? "st-off" : s === "unavailable" || s === "unknown" ? "st-gone" : "st-other";
+      rects += `<rect class="${cls}" x="${X(t)}" y="2" width="${Math.max(0.5, X(e) - X(t))}" height="16"><title>${esc(s)} from ${new Date(t).toLocaleString(lang)}</title></rect>`;
+    });
+    const now = st.length ? st[st.length - 1][1] : "–";
+    row.innerHTML = `<div class="n" title="${esc(l.entity_id)}">${esc(l.name || l.entity_id)} <span style="color:var(--muted)">${esc(now)}</span></div><svg viewBox="0 0 ${iw} 20" preserveAspectRatio="none" role="img" aria-label="${esc(l.name)} over time">${rects}</svg>`;
+    box.append(row);
+  }
+  box.insertAdjacentHTML("beforeend", `<div class="key"><span><i class="st-on" style="background:var(--rust)"></i>On or open</span><span><i style="background:var(--off)"></i>Off or closed</span><span><i style="background:var(--s1)"></i>Other states</span><span><i style="background:var(--muted);opacity:.5"></i>Unavailable</span></div>`);
+  return box;
+}
+
+function renderStorage(info) {
+  const s = $("storage");
+  if (!info?.usage) return;
+  const u = info.usage, c = info.config;
+  const mb = (x) => (x / 1048576).toLocaleString(lang, { maximumFractionDigits: x < 10485760 ? 1 : 0 });
+  const size = (x) => x < 1048576 ? Math.max(x ? 1 : 0, Math.round(x / 1024)).toLocaleString(lang) + " kB" : mb(x) + " MB";
+  const used = u.tiers.reduce((n, t) => n + t.bytes, 0);
+  const label = { raw: "Every reading", "5m": "5-minute averages", "1h": "Hourly averages" };
+  const keep = { raw: c.keep_raw, "5m": c.keep_5min, "1h": c.keep_hourly };
+  const UNIT = { s: "second", m: "minute", h: "hour", d: "day", w: "week", y: "year" };
+  const human = (k) => k === "forever" ? "kept forever" : k === "none" ? "not kept"
+    : "kept " + k.replace(/(\d+)([a-z]+)/, (_, n, u) => `${n} ${UNIT[u] || u}${n === "1" ? "" : "s"}`);
+  const fill = { raw: "var(--rust)", "5m": "var(--s3)", "1h": "var(--s1)" };
+  s.hidden = false;
+  s.innerHTML = `<h2>Stored history</h2>
+    <div>${size(used)} of the ${c.budget_mb.toLocaleString(lang)} MB budget. When history outgrows it, the oldest readings go first, then the oldest 5-minute averages.</div>
+    <div class="bar" role="img" aria-label="${size(used)} of ${c.budget_mb} MB used">${u.tiers.map((t) => `<div style="width:${Math.max(t.bytes ? 0.4 : 0, (t.bytes / u.budget_bytes) * 100)}%;background:${fill[t.tier]}"></div>`).join("")}</div>
+    <div class="key" style="margin:0">${u.tiers.map((t) => `<span><i style="background:${fill[t.tier]}"></i>${label[t.tier]}: ${size(t.bytes)}, ${human(keep[t.tier])}${t.oldest ? `, since ${new Date(t.oldest).toLocaleDateString(lang, { day: "numeric", month: "short", year: "numeric" })}` : ""}</span>`).join("")}</div>
+    <p>Change these under <code>[history]</code> in enbygg.toml: <code>keep_raw</code>, <code>keep_5min</code>, <code>keep_hourly</code>, <code>budget_mb</code>, and <code>downsample</code> (now “${esc(c.downsample)}”, at most ${c.max_points} points a line).</p>`;
+}
+
+async function start() {
+  restore();
+  try {
+    const info = await (await api("/api/enbygg/history/entities")).json();
+    state.info = info;
+    if (!info.enabled) {
+      $("charts").innerHTML = `<div class="empty"><h2>History is off</h2><p>Set <code>enabled = true</code> under <code>[history]</code> in enbygg.toml and restart enbygg.</p></div>`;
+      return;
+    }
+    state.all = info.entities.sort((x, y) => (x.name || x.entity_id).localeCompare(y.name || y.entity_id, lang));
+    state.entities = state.entities.filter((e) => state.all.some((x) => x.entity_id === e));
+    if (!state.entities.length) {
+      // A first look: a few temperatures, or any numbers.
+      const t = state.all.filter((e) => e.device_class === "temperature");
+      state.entities = (t.length ? t : state.all.filter((e) => e.numeric)).slice(0, 3).map((e) => e.entity_id);
+    }
+    renderStorage(info);
+    await load();
+  } catch (e) {
+    renderRanges();
+    showError(e);
+  }
+}
+$("reset").onclick = () => { state.zoom = null; load(); };
+let resize;
+addEventListener("resize", () => { clearTimeout(resize); resize = setTimeout(() => state.data && render(), 150); });
+// Keep the newest readings coming while looking at a window that ends now.
+setInterval(() => { if (!state.zoom && state.end == null && document.visibilityState === "visible" && state.entities.length) load(); }, 60e3);
+start();
+</script>
+</body>
+</html>

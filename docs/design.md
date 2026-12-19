@@ -48,8 +48,8 @@ Notes from reading the code:
 Goals, in priority order:
 
 1. **Wire compatibility.** The official frontend and Companion apps work unchanged against one pinned
-   HA version (see §9).
-2. **Small and fast.** Budgets are enforced in CI (§10).
+   HA version (see §10).
+2. **Small and fast.** Budgets are enforced in CI (§11).
 3. **Robust.** A misbehaving integration or a malformed payload never takes the house down.
 4. **Easy to use.** One binary, no restarts, clear errors, safe mode.
 5. **Safe extensibility.** Third-party integrations run sandboxed, with only the permissions they
@@ -91,7 +91,7 @@ Python integrations in-process.
 | `enbygg-plugin-host` | Runs plugins natively or in wasmi; manifest-checked network, pinned TLS, supervision (§6) | done |
 | `plugins/p1`, `plugins/dirigera` | Example plugins: P1/HAN meters, IKEA DIRIGERA (§6) | done |
 | process runtime | Plugins as separate processes, same events and actions as JSON lines | M2 |
-| `enbygg-recorder` | History: SQLite on a Pi, ring buffer on tiny devices | M3 |
+| `enbygg-history` | History: a compressed time-series store with downsampling and a size budget; HA's history, statistics and energy commands; graphs (§8) | done |
 | `enbygg-esphome`, `enbygg-matter` | Native integrations | M3 |
 
 Every optional crate sits behind a Cargo feature on the `enbygg` binary, so an embedded build
@@ -487,7 +487,95 @@ their state when the variable still exists with the same type, as a PLC online c
 | `enbygg-rules` | ST parser and compiler, bytecode VM, standard function blocks, engine and IEC tasks, runner (files, live reload, `automation.*` entities, RETAIN) |
 | `enbygg-rules-dsl` | The rules DSL: parser, name resolution, translation to ST |
 
-## 8. Ease of use
+## 8. History and graphs (`enbygg-history`)
+
+**Requirement:** long history without a growing, slowing database, on an SD card or a router as
+well as on a server, and graphs that stay fast over a year.
+
+### What goes wrong in HA
+
+- Every state change is a SQLite row with its attributes as JSON plus indexes: a few hundred
+  bytes per reading. Busy homes write gigabytes and wear out SD cards.
+- Raw history is kept 10 days by default; keeping more makes the database bigger and slower.
+  Only "long-term statistics" (hourly) survive, and only for sensors with a `state_class`.
+- The server sends every raw point and the browser thins them.
+- Nightly purges, migrations on upgrade, and databases corrupted by a power cut.
+
+### The store
+
+One engine, no SQL. Files in `config/history/`:
+
+| Tier | File | Holds | Kept (default) |
+|---|---|---|---|
+| raw | `raw/2026-12-18.seg`, a UTC day | every state change, and attribute changes | `keep_raw = "30d"` |
+| 5m | `5m/2026-12.seg`, a UTC month | 5-minute mean, min, max (meters: state, sum) | `keep_5min = "1y"` |
+| 1h | `1h/2026.seg`, a UTC year | the same per hour | `keep_hourly = "forever"` |
+
+- **Blocks.** Each flush (every minute by default) appends one checksummed block per file holding
+  every entity's new data. A closed file is *sealed*: rewritten with one block per entity, so a
+  query reads one block per entity and file. Files are replaced by rename, never edited; a torn
+  tail after a power cut is cut off at start. A power cut loses at most one flush interval.
+- **Compression.** Times as differences of differences (about a byte for regular readings).
+  Values as scaled integer differences when the numbers have few decimals (most sensors), else
+  Gorilla XOR; text states point into a string table per entry. Measured: **1.8 bytes a
+  reading** sealed, 0.8 MB a day for 50 sensors every 10 s (HA: roughly 100 MB).
+- **Statistics as readings arrive**, never read back from raw data: time-weighted mean (each
+  value counts for as long as it held), min and max; for meters (`total`, `total_increasing`)
+  HA's `state` and `sum`, counting across meter resets (a drop of more than 10%) and ignoring
+  small glitches. Statistics exist for every numeric entity, not only those with a
+  `state_class`. After a restart this hour's statistics are rebuilt from today's raw file.
+- **Downsampling instead of deleting.** Old data gets coarser: raw for 30 days, 5-minute for a
+  year, hourly forever. No purge job; files simply age out.
+- **A size budget comes first** (`budget_mb = 1024`). When history outgrows it, the oldest raw
+  days go first, then the oldest 5-minute months, then hours. A 4 MB budget on a tiny device
+  still holds years of hourly statistics for a typical home.
+
+### Configurable downsampling
+
+```toml
+[history]
+budget_mb = 1024
+flush = "1m"            # longer is kinder to flash; a power cut loses at most this much
+keep_raw = "30d"
+keep_5min = "1y"
+keep_hourly = "forever"
+max_points = 2000       # points per graph line
+downsample = "lttb"     # or "minmax" (every extreme survives) or "none"
+exclude = ["sensor.*_linkquality"]
+
+[history.entity."sensor.electricity_price"]
+keep_raw = "forever"
+
+[history.entity."sensor.*_power"]
+min_interval = "30s"    # at most a reading every 30 s on disk; statistics still see them all
+```
+
+Rules match by entity id or a `*` pattern; exact ids win, then longer patterns. `record = false`
+leaves an entity out.
+
+### Queries and graphs
+
+- **Graph lines** (`/api/enbygg/history/graph`) are thinned on the server to the screen width:
+  raw readings while 5-minute statistics would be sparser than the screen allows (with
+  `max_points = 2000`, up to about a week), thinned with LTTB (keeps peaks and dips) or min/max;
+  otherwise the finest statistics, merged until they fit. A point that stands for a period
+  carries its min and max, drawn as a band. Where raw readings are gone, statistics fill in;
+  each line says which stretch has which resolution.
+- **The graph page** (`/enbygg/history`, the "Graphs" panel in the sidebar): lines grouped by
+  unit, on/off timelines, drag to zoom, a shared crosshair with values, a strip showing where
+  each line is every reading or averages, CSV download, and storage use against the budget.
+- **HA's protocol:** `history/history_during_period`, `history/stream` (the past, then live
+  changes), `/api/history/period`, `recorder/statistics_during_period` (5 minutes to years, days
+  and weeks in the home's time zone, with `change` for meters and unit conversion for energy,
+  power and volume), `recorder/list_statistic_ids`, `recorder/get_statistics_metadata`, and the
+  Energy dashboard's `energy/*` settings in `.storage/energy`. So HA's history panel,
+  more-info graphs, statistics cards and Energy dashboard read enbygg's history.
+- **CSV export** of readings or statistics: `/api/enbygg/history/export.csv`.
+
+Still to come: rules that ask history (`average over 1 hour`, `stays above … for 10 min`),
+forwarding a tiny device's history to a bigger enbygg, and InfluxDB/Prometheus export.
+
+## 9. Ease of use
 
 - **One static binary.** Default config is written on first start; no YAML is needed to see the UI.
 - **Nothing needs a restart.** Config, automations and integrations reload live (M1+).
@@ -496,7 +584,7 @@ their state when the variable still exists with the same type, as a PLC online c
 - **Import from HA (M3):** `.storage` registries (entities, devices, areas). Automations later, through a converter to DSL text (§7).
 - **Upgrades can be rolled back:** the previous binary is kept next to the current one.
 
-## 9. Compatibility and testing
+## 10. Compatibility and testing
 
 - Pinned versions: HA **2026.11.2**, frontend **20261028.6**. Upgrading is a deliberate change with
   its own PR.
@@ -505,7 +593,7 @@ their state when the variable still exists with the same type, as a PLC online c
   normalised messages are diffed in CI.
 - Unit tests in each crate. End-to-end tests drive the WebSocket API with a real client.
 
-## 10. Budgets
+## 11. Budgets
 
 These are proposed targets, checked in CI from M1:
 
@@ -527,16 +615,16 @@ telegram). Still to record against wasmtime:
 
 Pick wasmi unless it misses the tiny budget by more than 2 MiB or its call overhead exceeds 50 µs.
 
-## 11. Milestones
+## 12. Milestones
 
 | | Scope | Done when |
 |---|---|---|
 | **M0** | Kernel, HA API, auth, demo integration | The official frontend logs in, shows demo entities and toggles them; unit tests pass |
 | **M1** | Persistence of registries (done), rules engine with Structured Text and the rules DSL (done), live monitoring, Zigbee2MQTT (done: plugin on its own device list, and a built-in broker), differential test harness | A real Zigbee2MQTT home runs on a Pi with DSL rules; replay tests in CI |
 | **M2** | UI rule builder and online-monitoring view; plugin SDK, WASM plugin host (wasmi) and capability manifest (done), process plugins | An unmodified ST program runs; a DSL rule written in the UI builder runs; a sandboxed WASM integration controls a real device |
-| **M3** | ESPHome, Matter, recorder and history, HA import, plain-English rules | Daily driver for a typical home |
+| **M3** | ESPHome, Matter, history (done), HA import, plain-English rules | Daily driver for a typical home |
 
-## 12. Open questions
+## 13. Open questions
 
 - Should we persist registries in HA's exact `.storage` formats, for a side-by-side migration path,
   or in our own? Current plan: HA's format.

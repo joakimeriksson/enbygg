@@ -98,8 +98,30 @@ enum Sub {
     Entities(Option<HashSet<String>>),
     /// `frontend/subscribe_user_data` (`Some(user)`) or `subscribe_system_data` (`None`).
     Data { user: Option<String>, key: String },
+    /// `history/stream`: live changes of some entities, held back until the past is sent.
+    History(HistoryStream),
     /// Subscriptions that have nothing to report yet in M0.
     Passive,
+}
+
+struct HistoryStream {
+    entities: HashSet<String>,
+    no_attributes: bool,
+    /// Only state changes (`significant_changes_only` or `minimal_response`).
+    significant: bool,
+    end: Option<i64>,
+    ready: bool,
+    queued: Vec<Value>,
+}
+
+/// What a spawned task sends back.
+enum Done {
+    Send(Vec<Value>),
+    /// A history stream's past: send it, then what queued meanwhile.
+    StreamPast {
+        sub: u64,
+        msg: Value,
+    },
 }
 
 struct Conn {
@@ -108,7 +130,7 @@ struct Conn {
     coalesce: bool,
     subs: HashMap<u64, Sub>,
     outbox: Vec<Value>,
-    tasks: mpsc::UnboundedSender<Vec<Value>>,
+    tasks: mpsc::UnboundedSender<Done>,
 }
 
 fn result(id: u64, result: Value) -> Value {
@@ -123,6 +145,32 @@ fn event(id: u64, event: Value) -> Value {
     json!({"id": id, "type": "event", "event": event})
 }
 
+/// A live change for a `history/stream` subscriber, as HA's `_forward_state_events_filtered`
+/// and `_events_to_compressed_states` send it.
+fn stream_event(ev: &Event, st: &HistoryStream) -> Option<Value> {
+    let EventData::StateChanged {
+        entity_id,
+        old_state: Some(old),
+        new_state: Some(new),
+    } = &ev.data
+    else {
+        return None;
+    };
+    if !st.entities.contains(entity_id.as_str()) {
+        return None;
+    }
+    if st.end.is_some_and(|end| new.last_updated.as_millis() > end) {
+        return None;
+    }
+    if st.significant
+        && new.state == old.state
+        && !crate::history::SIGNIFICANT.contains(&entity_id.domain())
+    {
+        return None;
+    }
+    Some(json!({"states": {entity_id.as_str(): [crate::history::live_row(new, st.no_attributes)]}}))
+}
+
 fn single(key: &str, inner: Value) -> Value {
     let mut m = Map::new();
     m.insert(key.to_string(), inner);
@@ -130,11 +178,7 @@ fn single(key: &str, inner: Value) -> Value {
 }
 
 impl Conn {
-    async fn serve(
-        mut self,
-        mut socket: WebSocket,
-        mut tasks: mpsc::UnboundedReceiver<Vec<Value>>,
-    ) {
+    async fn serve(mut self, mut socket: WebSocket, mut tasks: mpsc::UnboundedReceiver<Done>) {
         let mut bus = self.app.hass.bus().subscribe();
         let mut data_changes = self.app.data.subscribe();
         loop {
@@ -148,7 +192,7 @@ impl Conn {
                     }
                     Err(RecvError::Closed) => break,
                 },
-                Some(msgs) = tasks.recv() => self.outbox.extend(msgs),
+                Some(done) = tasks.recv() => self.on_done(done),
                 frame = socket.recv() => match frame {
                     Some(Ok(Message::Text(text))) => self.on_text(text.as_str()),
                     Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
@@ -178,7 +222,7 @@ impl Conn {
 
     fn on_event(&mut self, ev: &Arc<Event>) {
         let mut as_json: Option<Value> = None;
-        for (id, sub) in &self.subs {
+        for (id, sub) in &mut self.subs {
             match sub {
                 Sub::Events(filter) => {
                     if filter.as_deref().is_none_or(|t| t == &*ev.event_type) {
@@ -191,9 +235,99 @@ impl Conn {
                         self.outbox.push(event(*id, e));
                     }
                 }
+                Sub::History(st) => {
+                    if let Some(row) = stream_event(ev, st) {
+                        let msg = event(*id, row);
+                        if st.ready {
+                            self.outbox.push(msg);
+                        } else {
+                            st.queued.push(msg);
+                        }
+                    }
+                }
                 Sub::Data { .. } | Sub::Passive => {}
             }
         }
+    }
+
+    fn on_done(&mut self, done: Done) {
+        match done {
+            Done::Send(msgs) => self.outbox.extend(msgs),
+            Done::StreamPast { sub, msg } => {
+                if let Some(Sub::History(st)) = self.subs.get_mut(&sub) {
+                    self.outbox.push(msg);
+                    self.outbox.append(&mut st.queued);
+                    st.ready = true;
+                }
+            }
+        }
+    }
+
+    /// `history/stream`: the past as one event, then live changes until `end_time`.
+    fn history_stream(&mut self, id: u64, msg: &Map<String, Value>) {
+        let a = match crate::history::HistoryArgs::parse(msg) {
+            Ok(a) => a,
+            Err((code, m)) => {
+                self.outbox.push(error(id, code, &m));
+                return;
+            }
+        };
+        let now = enbygg_core::Timestamp::now().as_millis();
+        if a.start > now {
+            self.outbox
+                .push(error(id, "invalid_start_time", "Invalid start_time"));
+            return;
+        }
+        if a.end.is_some_and(|e| e < a.start) {
+            self.outbox
+                .push(error(id, "invalid_end_time", "Invalid end_time"));
+            return;
+        }
+        let secs = |ms: i64| ms as f64 / 1000.0;
+        let past_event = move |states: Value, a: &crate::history::HistoryArgs, upto: i64| {
+            let end = crate::history::last_lu(&states).unwrap_or(secs(upto));
+            event(
+                id,
+                json!({"states": states, "start_time": secs(a.start), "end_time": end}),
+            )
+        };
+        self.outbox.push(result(id, Value::Null));
+        let Some(h) = self
+            .app
+            .history
+            .clone()
+            .filter(|_| !a.entity_ids.is_empty())
+        else {
+            self.outbox
+                .push(past_event(json!({}), &a, a.end.unwrap_or(now)));
+            return;
+        };
+        let finished = a.end.is_some_and(|e| e <= now);
+        if !finished {
+            self.subs.insert(
+                id,
+                Sub::History(HistoryStream {
+                    entities: a.entity_ids.iter().cloned().collect(),
+                    no_attributes: a.no_attributes,
+                    significant: a.significant_only || a.minimal,
+                    end: a.end,
+                    ready: false,
+                    queued: Vec::new(),
+                }),
+            );
+        }
+        let (app, tx) = (self.app.clone(), self.tasks.clone());
+        tokio::task::spawn_blocking(move || {
+            let mut q = a.clone();
+            q.end = Some(a.end.unwrap_or(now).min(now + 1));
+            let states = crate::history::history_json(&app, &h, &q);
+            let msg = past_event(states, &a, q.end.unwrap_or(now));
+            let _ = tx.send(if finished {
+                Done::Send(vec![msg])
+            } else {
+                Done::StreamPast { sub: id, msg }
+            });
+        });
     }
 
     fn on_data_change(&mut self, (scope, changed_key): &DataChange) {
@@ -230,6 +364,26 @@ impl Conn {
     }
 
     fn command(&mut self, id: u64, kind: &str, msg: &Map<String, Value>) {
+        if kind == "history/stream" {
+            self.history_stream(id, msg);
+            return;
+        }
+        if let Some(answer) = crate::history::command(&self.app, kind, msg) {
+            let reply = move |r: crate::history::Reply| match r {
+                Ok(v) => result(id, v),
+                Err((code, m)) => error(id, code, &m),
+            };
+            match answer {
+                crate::history::Answer::Now(r) => self.outbox.push(reply(r)),
+                crate::history::Answer::Blocking(f) => {
+                    let tx = self.tasks.clone();
+                    tokio::task::spawn_blocking(move || {
+                        let _ = tx.send(Done::Send(vec![reply(f())]));
+                    });
+                }
+            }
+            return;
+        }
         let app = &self.app;
         let str_field = |k: &str| msg.get(k).and_then(Value::as_str).map(str::to_string);
         if let Some(r) = crate::registries::command(&app.hass, kind, msg, self.user.is_admin) {
@@ -261,7 +415,7 @@ impl Conn {
             ),
             "get_config" => result(id, app.config_json()),
             "get_services" => result(id, app.hass.services().describe()),
-            "get_panels" => result(id, frontend::panels()),
+            "get_panels" => result(id, frontend::panels(app.history.is_some())),
             "auth/current_user" => result(id, self.user.to_json()),
 
             "subscribe_events" => {
@@ -312,7 +466,7 @@ impl Conn {
                         Ok(()) => result(id, Value::Null),
                         Err(_) => error(id, "invalid_current_password", "Invalid current password"),
                     };
-                    let _ = tx.send(vec![reply]);
+                    let _ = tx.send(Done::Send(vec![reply]));
                 });
                 return;
             }
@@ -414,19 +568,11 @@ impl Conn {
 
             // Features enbygg does not have yet, answered the way HA answers when empty.
             "repairs/list_issues" => result(id, json!({ "issues": [] })),
-            "recorder/info" => result(
-                id,
-                json!({
-                    "backlog": null, "max_backlog": 65000, "migration_in_progress": false,
-                    "migration_is_live": false, "recording": false, "thread_running": false,
-                }),
-            ),
             "http/config" => result(id, json!({})),
             "homeassistant/expose_entity/list" => result(id, json!({ "exposed_entities": {} })),
             "brands/access_token" => {
                 result(id, json!({ "token": enbygg_core::ids::random_hex(16) }))
             }
-            "energy/get_prefs" => error(id, "not_found", "No prefs"),
             "usage_prediction/common_control" => result(id, json!({ "entities": [] })),
             "persistent_notification/subscribe" => {
                 self.subs.insert(id, Sub::Passive);
@@ -494,7 +640,7 @@ impl Conn {
                 }
                 Err(e) => error(id, e.ws_code(), &e.to_string()),
             };
-            let _ = tx.send(vec![reply]);
+            let _ = tx.send(Done::Send(vec![reply]));
         });
     }
 }

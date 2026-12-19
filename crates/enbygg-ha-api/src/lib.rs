@@ -6,6 +6,7 @@ pub mod brand;
 pub mod data;
 pub mod form;
 pub mod frontend;
+pub mod history;
 pub mod http;
 pub mod icons;
 pub mod registries;
@@ -52,6 +53,9 @@ pub struct AppState {
     pub data: Arc<FrontendData>,
     pub lovelace: Arc<Lovelace>,
     pub config_dir: PathBuf,
+    /// The recorder, when history is on.
+    pub history: Option<Arc<enbygg_history::History>>,
+    pub energy: Arc<history::Energy>,
 }
 
 /// `system_log.write`: the frontend reports its own errors here. enbygg logs them.
@@ -97,9 +101,22 @@ impl AppState {
             auth,
             frontend: frontend.map(Arc::new),
             data: Arc::new(FrontendData::new(store.clone())),
-            lovelace: Arc::new(Lovelace::load(store)),
+            lovelace: Arc::new(Lovelace::load(store.clone())),
             config_dir: config_dir.to_path_buf(),
+            history: None,
+            energy: Arc::new(history::Energy::load(store)),
         }
+    }
+
+    /// Answer history, statistics and the Energy dashboard from this recorder.
+    pub fn with_history(mut self, h: Option<Arc<enbygg_history::History>>) -> Self {
+        if h.is_some() {
+            for c in ["recorder", "history", "logbook", "energy"] {
+                self.hass.mark_loaded(c);
+            }
+        }
+        self.history = h;
+        self
     }
 
     /// `get_config` and `/api/config`.
