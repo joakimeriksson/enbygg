@@ -58,6 +58,12 @@ pub struct AppState {
     pub energy: Arc<history::Energy>,
 }
 
+/// Services only admins may call: the PLC manager reads and changes rule files and the
+/// running programs.
+pub fn admin_only(domain: &str, service: &str) -> bool {
+    domain == "rules" && service != "monitor" && service != "reload"
+}
+
 /// `system_log.write`: the frontend reports its own errors here. enbygg logs them.
 fn register_system_log(hass: &Hass) {
     hass.register_service(

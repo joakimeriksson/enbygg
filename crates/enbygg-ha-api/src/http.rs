@@ -42,6 +42,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/enbygg/history/entities", get(history::api_entities))
         .route("/api/enbygg/history/export.csv", get(history::api_export))
         .route("/enbygg/history", get(history::page))
+        .route("/enbygg/plc", get(plc_page))
         .route("/auth/providers", get(providers))
         .route("/auth/login_flow", post(login_flow_start))
         .route(
@@ -54,6 +55,19 @@ pub fn routes() -> Router<AppState> {
             "/.well-known/oauth-authorization-server",
             get(oauth_metadata),
         )
+}
+
+/// `/enbygg/plc`: the PLC manager. Like the graph page it signs in with the HA frontend's
+/// tokens; everything it does goes through the `rules.*` services.
+async fn plc_page() -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-cache"),
+        ],
+        include_str!("plc.html"),
+    )
+        .into_response()
 }
 
 /// A request with a valid `Authorization: Bearer` access token.
@@ -219,6 +233,12 @@ async fn api_call_service(
         Ok(d) => d,
         Err(r) => return r,
     };
+    if crate::admin_only(&domain, &service) && !user.is_admin {
+        return message(
+            StatusCode::UNAUTHORIZED,
+            "only an administrator can change rules",
+        );
+    }
     let return_response = query.contains_key("return_response");
     let ctx = Context::new(Some(user.id));
     let mut events = app.hass.bus().subscribe();

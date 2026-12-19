@@ -369,3 +369,77 @@ fn compile_errors_point_at_the_problem() {
         assert!(e.message.contains(want), "{src}\n→ {e}");
     }
 }
+
+#[test]
+fn online_write_like_a_plc_ide() {
+    let mut e = engine(
+        r#"
+{task 'on_change'}
+PROGRAM Manual
+VAR_INPUT
+  motion : BOOL; {entity 'binary_sensor.hallway_motion'}
+END_VAR
+VAR_OUTPUT
+  lamp : BOOL; {entity 'light.hallway'}
+END_VAR
+VAR
+  override : BOOL;
+  level : INT := 3;
+  delay : TIME := T#5s;
+  start : TOD := TOD#07:00;
+END_VAR
+lamp := motion OR override;
+END_PROGRAM
+"#,
+    );
+    set(&mut e, "light.hallway", "off");
+    set(&mut e, "binary_sensor.hallway_motion", "off");
+    assert!(run(&mut e, 0).is_empty());
+
+    // Writing an internal variable runs the program at once with the new value.
+    let w = |e: &mut Engine, var: &str, v: serde_json::Value| {
+        e.write_var(&format!("t/Manual/{var}"), &v)
+    };
+    assert_eq!(w(&mut e, "override", true.into()), Ok(true.into()));
+    assert_eq!(run(&mut e, S), ["light.turn_on light.hallway"]);
+    assert_eq!(w(&mut e, "override", "FALSE".into()), Ok(false.into()));
+    assert_eq!(run(&mut e, 2 * S), ["light.turn_off light.hallway"]);
+
+    // Values are typed the way the declaration says.
+    assert_eq!(w(&mut e, "level", "16#10".into()), Ok(16.into()));
+    assert_eq!(
+        w(&mut e, "level", 70000.into()),
+        Ok(4464.into()),
+        "INT wraps at 16 bits"
+    );
+    assert!(w(&mut e, "level", "many".into()).is_err());
+    w(&mut e, "delay", "T#1m30s".into()).unwrap();
+    assert_eq!(e.var("t/Manual/delay"), Some(Value::Time(90 * S)));
+    w(&mut e, "delay", "250ms".into()).unwrap();
+    assert_eq!(e.var("t/Manual/delay"), Some(Value::Time(S / 4)));
+    w(&mut e, "start", "TOD#22:15".into()).unwrap();
+    assert_eq!(
+        e.var("t/Manual/start"),
+        Some(Value::Time((22 * 60 + 15) * MIN))
+    );
+    assert!(w(&mut e, "start", "25:00".into()).is_err());
+
+    // Inputs and outputs follow their entities: writing them would be undone at once.
+    assert!(
+        w(&mut e, "motion", true.into())
+            .unwrap_err()
+            .contains("tied to an entity")
+    );
+    assert!(
+        w(&mut e, "lamp", true.into())
+            .unwrap_err()
+            .contains("tied to an entity")
+    );
+    assert!(w(&mut e, "nothing", true.into()).is_err());
+    assert!(e.write_var("t/Other/override", &true.into()).is_err());
+
+    // The monitor tells the page each variable's type.
+    let m = e.monitor();
+    assert_eq!(m[0]["instances"][0]["types"]["delay"], "TIME");
+    assert_eq!(m[0]["instances"][0]["key"], "t/Manual");
+}

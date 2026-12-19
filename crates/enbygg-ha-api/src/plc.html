@@ -1,0 +1,851 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PLC – enbygg</title>
+<link rel="icon" href="/static/icons/favicon-32x32.png">
+<style>
+  :root {
+    --paper: #F5F6F4;
+    --sheet: #FFFFFF;
+    --ink: #24282C;
+    --muted: #686F75;
+    --hair: #D7DBD6;
+    --rust: #B7410E;
+    --rust-soft: rgba(183, 65, 14, 0.10);
+    --run: #4F7A2F;
+    --off: #E3E6E2;
+    --fault: #B3261E;
+    --fault-soft: rgba(179, 38, 30, 0.09);
+    --code: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    color-scheme: light dark;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --paper: #1D2125;
+      --sheet: #23282D;
+      --ink: #E6E8E6;
+      --muted: #9AA1A6;
+      --hair: #343A40;
+      --rust: #D9622C;
+      --rust-soft: rgba(217, 98, 44, 0.16);
+      --run: #8DB264;
+      --off: #2B3136;
+      --fault: #F07A6E;
+      --fault-soft: rgba(240, 122, 110, 0.12);
+    }
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body {
+    margin: 0; background: var(--paper); color: var(--ink);
+    font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    font-variant-numeric: tabular-nums;
+  }
+  button, input, select, textarea { font: inherit; color: inherit; }
+  :focus-visible { outline: 2px solid var(--rust); outline-offset: 2px; }
+  .layout { display: grid; grid-template-columns: 280px 1fr; min-height: 100vh; }
+  @media (max-width: 820px) { .layout { grid-template-columns: 1fr; } .rail { border-right: 0; border-bottom: 1px solid var(--hair); } }
+
+  /* The program list. */
+  .rail { border-right: 1px solid var(--hair); padding: 24px 14px 24px 22px; }
+  .rail h1 { font-size: 34px; line-height: 1; letter-spacing: -0.03em; margin: 0 0 6px; }
+  .summary { color: var(--muted); font-size: 14px; margin: 0 0 18px; }
+  .file { margin: 0 0 14px; }
+  .file > button {
+    display: flex; width: 100%; align-items: baseline; gap: 8px; border: 0; background: none;
+    padding: 5px 8px; border-radius: 6px; cursor: pointer; text-align: left; font-weight: 600;
+  }
+  .file > button small { color: var(--muted); font-weight: 400; margin-left: auto; font-size: 12px; }
+  .file > button[aria-current="true"] { background: var(--off); }
+  .file > button:hover:not([aria-current="true"]) { background: var(--rust-soft); }
+  .file .bad { color: var(--fault); font-weight: 400; font-size: 13px; padding: 0 8px; }
+  .prog { display: flex; align-items: center; gap: 8px; padding: 2px 8px 2px 14px; font-size: 14px; color: var(--muted); cursor: pointer; border-radius: 6px; }
+  .prog:hover { color: var(--ink); }
+  .prog span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--run); }
+  .dot.stopped { background: transparent; box-shadow: inset 0 0 0 1.5px var(--muted); }
+  .dot.fault { background: var(--fault); }
+  .new { margin-top: 10px; border: 1px dashed var(--hair); background: transparent; border-radius: 6px; padding: 6px 12px; cursor: pointer; width: 100%; text-align: left; color: var(--muted); }
+  .new:hover { border-color: var(--muted); color: var(--ink); }
+  .newform { margin-top: 10px; display: grid; gap: 8px; }
+  .newform input, .newform select { border: 1px solid var(--hair); border-radius: 6px; padding: 6px 8px; background: var(--sheet); }
+  .newform .row { display: flex; gap: 6px; }
+
+  /* The selected file. */
+  main { padding: 24px 28px 48px; min-width: 0; }
+  .head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px; margin-bottom: 16px; }
+  .head h2 { font-size: 22px; margin: 0; letter-spacing: -0.01em; }
+  .head .kind { color: var(--muted); font-size: 14px; }
+  .tabs { display: flex; gap: 2px; margin-left: auto; }
+  .tabs button, .btn {
+    border: 1px solid var(--hair); background: transparent; padding: 5px 12px; cursor: pointer; border-radius: 6px; font-size: 14px;
+  }
+  .tabs button[aria-pressed="true"] { background: var(--ink); color: var(--paper); border-color: var(--ink); }
+  .btn:hover:not(:disabled), .tabs button:hover:not([aria-pressed="true"]) { border-color: var(--muted); }
+  .btn:disabled { opacity: 0.45; cursor: default; }
+  .btn.primary { background: var(--rust); border-color: var(--rust); color: #fff; }
+  .btn.primary:hover:not(:disabled) { filter: brightness(1.08); border-color: var(--rust); }
+  .btn.danger { color: var(--fault); }
+  .fileerr { background: var(--fault-soft); border-left: 3px solid var(--fault); padding: 10px 14px; border-radius: 4px; margin: 0 0 18px; }
+  .fileerr a { color: inherit; font-weight: 600; }
+
+  /* One program, online. */
+  .program { background: var(--sheet); border: 1px solid var(--hair); border-radius: 10px; padding: 16px 18px 14px; margin: 0 0 16px; }
+  .program.flash { box-shadow: 0 0 0 2px var(--rust); transition: box-shadow 0.2s; }
+  .ptitle { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+  .ptitle h3 { margin: 0; font-size: 17px; }
+  .ptitle .meta { color: var(--muted); font-size: 13px; }
+  .ptitle .acts { margin-left: auto; display: flex; gap: 6px; }
+  .fault { color: var(--fault); margin: 8px 0 0; font-size: 14px; }
+  .said { font-family: var(--code); font-size: 13.5px; white-space: pre-wrap; margin: 12px 0 0; padding: 10px 12px; border-radius: 6px; background: var(--paper); }
+  .cols { display: grid; grid-template-columns: minmax(220px, 1fr) minmax(0, 1.6fr); gap: 18px; margin-top: 14px; }
+  @media (max-width: 1100px) { .cols { grid-template-columns: 1fr; } }
+  .cols h4 { font-size: 13px; font-weight: 600; color: var(--muted); margin: 0 0 6px; }
+  .io { width: 100%; border-collapse: collapse; font-size: 14px; }
+  .io td { padding: 3px 0; vertical-align: top; }
+  .io td:first-child { color: var(--muted); font-family: var(--code); font-size: 12.5px; padding-right: 10px; white-space: nowrap; }
+  .io td:last-child { text-align: right; padding-left: 10px; white-space: nowrap; }
+  .io .ent { overflow-wrap: anywhere; }
+  .io td.e { font-family: inherit; color: inherit; font-size: 14px; white-space: normal; padding-right: 0; }
+  .io .ent small { color: var(--muted); display: block; font-size: 12px; }
+  .group + .group { margin-top: 14px; }
+  .logic { font-family: var(--code); font-size: 13px; line-height: 1.75; white-space: pre-wrap; margin: 0; overflow-x: auto; }
+  .logic .c { color: var(--muted); }
+  .logic .k { font-weight: 600; }
+  .logic .s { color: var(--muted); }
+
+  /* Live values, inline in the code and in the tables. */
+  .val {
+    display: inline-block; font-family: var(--code); font-size: 11.5px; line-height: 1.4; padding: 0 5px; border-radius: 4px;
+    margin-left: 3px; background: var(--off); color: var(--ink); vertical-align: 1px; border: 0;
+  }
+  .val.on { background: var(--rust); color: #fff; }
+  button.val { cursor: pointer; }
+  button.val:hover { outline: 1px solid var(--muted); }
+  .timer { display: grid; grid-template-columns: minmax(50px, auto) minmax(60px, 1fr) auto; gap: 10px; align-items: center; font-size: 13px; margin: 6px 0; }
+  .timer .t { white-space: nowrap; }
+  .timer small { color: var(--muted); font-size: 11px; margin-left: 6px; }
+  details.how { margin-top: 2px; }
+  details.how summary { cursor: pointer; font-size: 13px; font-weight: 600; color: var(--muted); }
+  details.how[open] summary { margin-bottom: 6px; }
+  .timer .n { font-family: var(--code); font-size: 12.5px; color: var(--muted); }
+  .bar { height: 6px; border-radius: 3px; background: var(--off); overflow: hidden; }
+  .bar i { display: block; height: 100%; background: var(--rust); }
+  .note { color: var(--muted); font-size: 12px; margin: 6px 0 0; }
+
+  /* Activity. */
+  .activity { margin-top: 26px; }
+  .activity h3 { font-size: 15px; margin: 0 0 8px; }
+  .log { font-size: 13.5px; border-top: 1px solid var(--hair); }
+  .log div { display: grid; grid-template-columns: 76px 170px 1fr; gap: 10px; padding: 5px 0; border-bottom: 1px solid var(--hair); }
+  .log time { color: var(--muted); font-family: var(--code); font-size: 12.5px; }
+  .log .src { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .log .error { color: var(--fault); }
+  .log .write { font-family: var(--code); font-size: 12.5px; }
+  @media (max-width: 640px) { .log div { grid-template-columns: 64px 1fr; } .log .src { display: none; } }
+
+  /* Source editor. */
+  .editor { display: grid; grid-template-columns: auto 1fr; border: 1px solid var(--hair); border-radius: 8px; background: var(--sheet); overflow: hidden; }
+  .gutter, .editor textarea { font-family: var(--code); font-size: 13.5px; line-height: 1.6; padding: 12px 10px; margin: 0; }
+  .gutter { color: var(--muted); text-align: right; user-select: none; border-right: 1px solid var(--hair); overflow: hidden; white-space: pre; min-width: 44px; }
+  .gutter b { color: var(--fault); }
+  .editor textarea { border: 0; outline: 0; resize: vertical; min-height: 420px; background: transparent; white-space: pre; overflow: auto; tab-size: 2; }
+  .check { margin: 10px 0; min-height: 24px; font-size: 14px; }
+  .check.ok { color: var(--run); }
+  .check.bad { color: var(--fault); }
+  .check button { border: 0; background: none; padding: 0; color: inherit; font-weight: 600; text-decoration: underline; cursor: pointer; }
+  .bar2 { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 12px; }
+  .bar2 .spacer { flex: 1; }
+  .stview { margin-top: 18px; }
+  .stview pre { font-family: var(--code); font-size: 13px; background: var(--sheet); border: 1px solid var(--hair); border-radius: 8px; padding: 12px; overflow: auto; max-height: 520px; margin: 6px 0 0; }
+
+  .pop {
+    position: fixed; z-index: 20; background: var(--sheet); border: 1px solid var(--hair); border-radius: 8px; padding: 10px;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.18); display: grid; gap: 8px; width: 250px; font-size: 14px;
+  }
+  .pop input { border: 1px solid var(--hair); border-radius: 6px; padding: 5px 8px; background: var(--paper); font-family: var(--code); }
+  .pop .err { color: var(--fault); font-size: 13px; }
+  .pop .row { display: flex; gap: 6px; justify-content: flex-end; }
+  .empty { color: var(--muted); max-width: 520px; }
+  .toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: var(--ink); color: var(--paper); padding: 8px 14px; border-radius: 8px; font-size: 14px; z-index: 30; }
+  @media (prefers-reduced-motion: reduce) { .program.flash { transition: none; } }
+</style>
+</head>
+<body>
+<div class="layout">
+  <nav class="rail" aria-label="Programs">
+    <h1>PLC</h1>
+    <p class="summary" id="summary">Loading…</p>
+    <div id="tree"></div>
+    <button class="new" id="newbtn" type="button">New file</button>
+    <form class="newform" id="newform" hidden>
+      <input id="newname" placeholder="File name, e.g. heating" aria-label="File name" autocomplete="off">
+      <select id="newkind" aria-label="Language">
+        <option value="rules">Easy rules (.rules)</option>
+        <option value="st">Structured Text (.st)</option>
+      </select>
+      <div class="row">
+        <button class="btn primary" type="submit">Create</button>
+        <button class="btn" type="button" id="newcancel">Cancel</button>
+      </div>
+      <div class="check bad" id="newerr"></div>
+    </form>
+  </nav>
+  <main id="main"></main>
+</div>
+<script>
+"use strict";
+const lang = navigator.language || "en";
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+const $ = (id) => document.getElementById(id);
+
+const state = {
+  mon: null,          // rules.monitor
+  ents: {},           // entity id → { name, state, unit }
+  file: null,         // selected file
+  tab: "online",
+  source: {},         // file → saved source
+  draft: null,        // { file, text, check }
+  showSt: false,
+  pop: null,
+  lastActions: {},    // program key → last_action, to notice new firings
+  flash: new Set(),
+  open: new Set(),    // programs whose "how it runs" is open
+};
+
+// Sign-in: the HA frontend's tokens, same origin (as on the Graphs page).
+async function token() {
+  let t;
+  try { t = JSON.parse(localStorage.getItem("hassTokens") || "null"); } catch { t = null; }
+  if (!t) return null;
+  if (t.expires && Date.now() > t.expires - 60e3 && t.refresh_token) {
+    const body = new URLSearchParams({ grant_type: "refresh_token", refresh_token: t.refresh_token, client_id: t.clientId || location.origin + "/" });
+    const r = await fetch("/auth/token", { method: "POST", body });
+    if (r.ok) {
+      const n = await r.json();
+      t.access_token = n.access_token;
+      t.expires = Date.now() + n.expires_in * 1000;
+      localStorage.setItem("hassTokens", JSON.stringify(t));
+    }
+  }
+  return t.access_token;
+}
+async function call(service, data) {
+  const tk = await token();
+  if (!tk) throw new Error("signin");
+  const r = await fetch(`/api/services/rules/${service}?return_response`, {
+    method: "POST",
+    headers: { Authorization: "Bearer " + tk, "content-type": "application/json" },
+    body: JSON.stringify(data || {}),
+  });
+  if (r.status === 401) {
+    const m = await r.json().catch(() => ({}));
+    throw new Error(m.message && !/token/i.test(m.message) ? m.message : "signin");
+  }
+  const text = await r.text();
+  let j = null;
+  try { j = JSON.parse(text); } catch {}
+  if (!r.ok) throw new Error((j && j.message) || text || r.statusText);
+  return j.service_response;
+}
+async function loadEntities() {
+  const tk = await token();
+  if (!tk) return;
+  const r = await fetch("/api/states", { headers: { Authorization: "Bearer " + tk } });
+  if (!r.ok) return;
+  const m = {};
+  for (const s of await r.json()) {
+    m[s.entity_id] = { name: s.attributes.friendly_name || s.entity_id, state: s.state, unit: s.attributes.unit_of_measurement || "" };
+  }
+  state.ents = m;
+}
+
+function toast(text) {
+  const t = document.createElement("div");
+  t.className = "toast";
+  t.textContent = text;
+  document.body.append(t);
+  setTimeout(() => t.remove(), 2600);
+}
+
+// Words for times and tasks.
+function ago(ms) {
+  if (!ms) return "never fired";
+  const s = Math.round(((state.mon?.now ?? Date.now()) - ms) / 1000);
+  if (s < 5) return "fired just now";
+  if (s < 60) return `fired ${s} s ago`;
+  if (s < 3600) return `fired ${Math.round(s / 60)} min ago`;
+  const d = new Date(ms);
+  const today = new Date().toDateString() === d.toDateString();
+  const hm = d.toLocaleTimeString(lang, { hour: "2-digit", minute: "2-digit" });
+  return today ? `fired at ${hm}` : `fired ${d.toLocaleDateString(lang, { day: "numeric", month: "short" })} ${hm}`;
+}
+function taskText(t) {
+  if (!t) return "";
+  if (t.kind === "on_change") return "runs when an input changes";
+  if (t.kind === "single") return "runs on its event";
+  const ms = t.interval_ms;
+  return ms >= 1000 ? `every ${+(ms / 1000).toFixed(2)} s` : `every ${ms} ms`;
+}
+const kindOf = (file) => (file.endsWith(".st") ? "Structured Text" : "Easy rules");
+function statusOf(i) {
+  if (i.status === "running") return "running";
+  if (i.status === "stopped") return "stopped";
+  return "fault";
+}
+
+// Values as badges.
+function fmt(v, type) {
+  if (typeof v === "boolean") return v ? "TRUE" : "FALSE";
+  if (typeof v === "number") {
+    if (type && /INT|BYTE|WORD/.test(type)) return String(v);
+    return v.toLocaleString(lang, { maximumFractionDigits: 3 });
+  }
+  if (type === "STRING") return `'${v}'`;
+  return String(v);
+}
+function badge(v, type, writePath) {
+  const on = v === true ? " on" : "";
+  const text = esc(fmt(v, type));
+  if (writePath) {
+    return `<button class="val${on}" type="button" data-write="${esc(writePath)}" data-type="${esc(type || "")}" title="Write a new value">${text}</button>`;
+  }
+  return `<span class="val${on}">${text}</span>`;
+}
+
+// The program's code: from the .st file, or the Structured Text a .rules file becomes.
+function programText(file, inst) {
+  const f = state.mon.files.find((x) => x.file === file);
+  const src = file.endsWith(".st") ? state.source[file] : f?.structured_text;
+  if (!src) return null;
+  const re = new RegExp(`\\bPROGRAM\\s+${inst.program}\\b([\\s\\S]*?)\\bEND_PROGRAM\\b`, "i");
+  const m = src.match(re);
+  if (!m) return null;
+  return m[1].replace(/\b(VAR(_INPUT|_OUTPUT|_IN_OUT|_TEMP|_EXTERNAL)?)\b[\s\S]*?\bEND_VAR\b/gi, "").replace(/^\s*\n/, "").replace(/\s+$/, "");
+}
+// The rule's own words, from the .rules file, by the line the Structured Text names.
+function ruleWords(file, inst) {
+  const f = state.mon.files.find((x) => x.file === file);
+  const src = state.source[file];
+  if (!f?.structured_text || !src) return null;
+  const marks = [...f.structured_text.matchAll(/\(\* line (\d+):[^*]*\*\)[\s\S]*?PROGRAM\s+(\w+)/g)].map((m) => [+m[1], m[2]]);
+  const at = marks.findIndex(([, p]) => p.toLowerCase() === inst.program.toLowerCase());
+  if (at < 0) return null;
+  const lines = src.split("\n");
+  const from = marks[at][0] - 1;
+  const to = at + 1 < marks.length ? marks[at + 1][0] - 1 : lines.length;
+  const words = lines.slice(from, to);
+  // Up to the next rule: drop its `rule "…"` line and blank or comment lines between them.
+  while (words.length && /^\s*(#.*|rule\b.*)?$/i.test(words[words.length - 1])) words.pop();
+  return words.join("\n");
+}
+const KEYWORDS = /^(IF|THEN|ELSIF|ELSE|END_IF|CASE|OF|END_CASE|FOR|TO|BY|DO|END_FOR|WHILE|END_WHILE|REPEAT|UNTIL|END_REPEAT|RETURN|EXIT|AND|OR|XOR|NOT|MOD|TRUE|FALSE)$/i;
+function logicHtml(code, inst, unit) {
+  const vars = {};
+  for (const [k, v] of Object.entries(unit.globals || {})) vars[k.toLowerCase()] = [k, v, (unit.global_types || {})[k], null];
+  for (const [k, v] of Object.entries(inst.vars)) vars[k.toLowerCase()] = [k, v, inst.types?.[k], k];
+  const bound = boundVars(inst);
+  const tok = /(\(\*[\s\S]*?\*\))|('(?:[^'$]|\$.)*')|([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)|([^A-Za-z_'(]+|\()/g;
+  let out = "";
+  for (const m of code.matchAll(tok)) {
+    if (m[1]) out += `<span class="c">${esc(m[1])}</span>`;
+    else if (m[2]) out += `<span class="s">${esc(m[2])}</span>`;
+    else if (m[3]) {
+      const hit = vars[m[3].toLowerCase()];
+      if (hit) {
+        const [name, v, type, path] = hit;
+        const writable = path && !path.includes(".") && !bound.has(name.toLowerCase());
+        out += esc(m[3]) + badge(v, type, writable ? `${unit.unit}/${inst.name}/${name}` : null);
+      } else if (KEYWORDS.test(m[3])) out += `<span class="k">${esc(m[3])}</span>`;
+      else out += esc(m[3]);
+    } else out += esc(m[0]);
+  }
+  return out;
+}
+function boundVars(inst) {
+  return new Set([...inst.inputs, ...inst.outputs].map((b) => b.var.toLowerCase()));
+}
+function entityCell(b) {
+  const e = state.ents[b.entity];
+  const name = e ? e.name : b.entity;
+  return `<span class="ent">${esc(name)}<small>${esc(b.entity)}${e ? " · now " + esc(e.state) + (e.unit ? " " + esc(e.unit) : "") : ""}</small></span>`;
+}
+function ioTable(list, inst, easy) {
+  // Easy rules: their own words name the inputs; the compiler's helper inputs (`known…`,
+  // which say whether a device is online) and its variable names are noise.
+  const rows = easy ? list.filter((b) => !/^known\d+$/i.test(b.var)) : list;
+  if (!rows.length) return "";
+  return `<table class="io">${rows.map((b) => {
+    const name = easy ? "" : `<td>${esc(b.var)}</td>`;
+    return `<tr>${name}<td${easy ? ' class="e"' : ""}>${entityCell(b)}</td><td>${badge(inst.vars[b.var], inst.types?.[b.var])}</td></tr>`;
+  }).join("")}</table>`;
+}
+// Timer types from the declarations (`keep : TOF;`), so a running timer's elapsed time can be
+// shown live between scans: an on-change program only scans when something happens.
+function fbTypes(file, inst) {
+  const f = state.mon.files.find((x) => x.file === file);
+  const src = file.endsWith(".st") ? state.source[file] : f?.structured_text;
+  const m = src && src.match(new RegExp(`\\bPROGRAM\\s+${inst.program}\\b([\\s\\S]*?)\\bEND_PROGRAM\\b`, "i"));
+  const types = {};
+  if (m) for (const d of m[1].matchAll(/\b(\w+)\s*:\s*(TON|TOF|TP)\b/gi)) types[d[1].toLowerCase()] = d[2].toUpperCase();
+  return types;
+}
+function timers(file, inst) {
+  const types = fbTypes(file, inst);
+  const since = inst.last_scan ? Math.max(0, (state.mon.now ?? Date.now()) - inst.last_scan) : 0;
+  const out = [];
+  for (const [k, v] of Object.entries(inst.vars)) {
+    if (!k.endsWith(".PT")) continue;
+    const fb = k.slice(0, -3);
+    const et = inst.vars[fb + ".ET"];
+    if (et === undefined) continue;
+    const q = inst.vars[fb + ".Q"], input = inst.vars[fb + ".IN"];
+    const type = types[fb.toLowerCase()];
+    const pt = toMs(v);
+    let e = toMs(et);
+    const running = e < pt && ((type === "TON" && input && !q) || (type === "TOF" && !input && q) || (type === "TP" && q));
+    if (running) e = Math.min(pt, e + since);
+    const pct = pt > 0 ? Math.min(100, (e / pt) * 100) : 0;
+    const what = { TON: "on-delay", TOF: "off-delay", TP: "pulse" }[type] || "timer";
+    out.push(`<div class="timer"><span class="n" title="${esc(type || "")}">${esc(fb)}</span><div class="bar" title="${esc(what)}: ${esc(dur(e))} of ${esc(dur(pt))}"><i style="width:${pct.toFixed(1)}%"></i></div><span class="t">${running ? esc(dur(e)) + " of " : ""}${esc(dur(pt))} ${what}<small>IN</small>${badge(input, "BOOL")}<small>Q</small>${badge(q, "BOOL")}</span></div>`);
+  }
+  return out.join("");
+}
+function dur(ms) {
+  const s = Math.round(ms / 1000);
+  if (ms < 1000) return `${Math.round(ms)} ms`;
+  if (s < 60) return `${s} s`;
+  if (s < 3600) return s % 60 ? `${Math.floor(s / 60)} min ${s % 60} s` : `${s / 60} min`;
+  const h = Math.floor(s / 3600), m = Math.round((s % 3600) / 60);
+  return m ? `${h} h ${m} min` : `${h} h`;
+}
+function toMs(t) {
+  if (typeof t === "number") return t;
+  const m = String(t).toLowerCase().replace(/^-?t(ime)?#/, "");
+  let ms = 0;
+  for (const [, n, u] of m.matchAll(/([\d.]+)(ms|us|d|h|m|s)/g)) {
+    ms += +n * ({ d: 864e5, h: 36e5, m: 6e4, s: 1e3, ms: 1, us: 1e-3 })[u];
+  }
+  return ms;
+}
+function varTable(inst, unit) {
+  const bound = boundVars(inst);
+  const fbs = new Set(Object.keys(inst.vars).filter((k) => k.includes(".")).map((k) => k.split(".")[0]));
+  const rows = Object.entries(inst.vars).filter(([k]) => !k.includes(".") && !bound.has(k.toLowerCase()) && !fbs.has(k));
+  if (!rows.length) return "";
+  return `<table class="io">${rows.map(([k, v]) => `<tr><td>${esc(k)}</td><td><small style="color:var(--muted)">${esc(inst.types?.[k] || "")}</small></td><td>${badge(v, inst.types?.[k], `${unit.unit}/${inst.name}/${k}`)}</td></tr>`).join("")}</table>`;
+}
+
+function programHtml(file, inst, unit) {
+  const st = statusOf(inst);
+  const fault = st === "fault" ? `<p class="fault">Stopped by an error: ${esc(inst.status.fault)}. Start it again after fixing the cause.</p>` : "";
+  const easy = file.endsWith(".rules");
+  const words = easy ? ruleWords(file, inst) : null;
+  const code = programText(file, inst);
+  const tm = timers(file, inst);
+  const inputs = ioTable(inst.inputs, inst, easy);
+  const outputs = ioTable(inst.outputs, inst, easy);
+  const vt = easy ? "" : varTable(inst, unit);
+  const logic = !code ? "" : easy
+    ? `<details class="how" data-key="${esc(inst.key)}"${state.open.has(inst.key) ? " open" : ""}><summary>How it runs, live</summary><pre class="logic">${logicHtml(code, inst, unit)}</pre><p class="note">The Structured Text this rule becomes, with each value as of the last scan.</p></details>`
+    : `<h4>Logic, live</h4><pre class="logic">${logicHtml(code, inst, unit)}</pre>`;
+  const startStop = st === "running"
+    ? `<button class="btn" data-act="stop" data-key="${esc(inst.key)}" type="button">Stop</button>`
+    : `<button class="btn" data-act="start" data-key="${esc(inst.key)}" type="button">Start</button>`;
+  return `<section class="program${state.flash.has(inst.key) ? " flash" : ""}" id="p-${esc(inst.key)}">
+    <div class="ptitle">
+      <span class="dot ${st}" title="${st}"></span>
+      <h3>${esc(inst.title || inst.name)}</h3>
+      <span class="meta">${esc(taskText(inst.task))}, ${esc(ago(inst.last_action))}, ${inst.scans.toLocaleString(lang)} scan${inst.scans === 1 ? "" : "s"}${inst.overruns ? `, ${inst.overruns} overrun${inst.overruns === 1 ? "" : "s"}` : ""}${st === "stopped" ? ", stopped" : ""}</span>
+      <span class="acts">${startStop}<button class="btn" data-act="trigger" data-key="${esc(inst.key)}" type="button" ${st === "running" ? "" : "disabled"}>Run once</button></span>
+    </div>
+    ${fault}
+    ${words ? `<pre class="said">${esc(words)}</pre>` : ""}
+    <div class="cols">
+      <div>
+        ${inputs ? `<div class="group"><h4>Reads</h4>${inputs}</div>` : ""}
+        ${outputs ? `<div class="group"><h4>Controls</h4>${outputs}</div>` : ""}
+        ${tm ? `<div class="group"><h4>Timers</h4>${tm}</div>` : ""}
+        ${vt ? `<div class="group"><h4>Variables</h4>${vt}<p class="note">Click a value to write it.</p></div>` : ""}
+      </div>
+      <div>${logic}</div>
+    </div>
+  </section>`;
+}
+
+function activityHtml(file) {
+  const rows = (state.mon.log || []).filter((l) => l.source === file || l.source.startsWith(file + "/")).slice(-60).reverse();
+  if (!rows.length) return `<div class="activity"><h3>Activity</h3><p class="empty">Nothing yet. Actions, saves and errors show up here.</p></div>`;
+  const names = {};
+  for (const u of state.mon.units) for (const i of u.instances) names[i.key] = i.title || i.name;
+  return `<div class="activity"><h3>Activity</h3><div class="log">${rows.map((l) => {
+    const t = new Date(l.ts).toLocaleTimeString(lang, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    return `<div><time>${esc(t)}</time><span class="src">${esc(names[l.source] || l.source)}</span><span class="${esc(l.kind)}">${esc(l.text)}</span></div>`;
+  }).join("")}</div></div>`;
+}
+
+// Rendering.
+function renderTree() {
+  const mon = state.mon;
+  let running = 0, stopped = 0, faults = 0;
+  for (const u of mon.units) for (const i of u.instances) {
+    const s = statusOf(i);
+    if (s === "running") running++; else if (s === "stopped") stopped++; else faults++;
+  }
+  const bad = mon.files.filter((f) => f.error).length;
+  const parts = [`${running} running`];
+  if (stopped) parts.push(`${stopped} stopped`);
+  if (faults) parts.push(`${faults} faulted`);
+  if (bad) parts.push(`${bad} file${bad === 1 ? "" : "s"} with errors`);
+  $("summary").textContent = mon.files.length ? parts.join(", ") : "No programs yet";
+  $("tree").innerHTML = mon.files.map((f) => {
+    const unit = mon.units.find((u) => u.unit === f.file);
+    const insts = unit ? unit.instances : [];
+    return `<div class="file">
+      <button type="button" data-file="${esc(f.file)}" aria-current="${f.file === state.file}">${esc(f.file)}<small>${insts.length}</small></button>
+      ${f.error ? `<div class="bad">Error on line ${esc(lineOf(f.error))}</div>` : ""}
+      ${insts.map((i) => `<div class="prog" data-file="${esc(f.file)}" data-jump="${esc(i.key)}"><span class="dot ${statusOf(i)}"></span><span>${esc(i.title || i.name)}</span></div>`).join("")}
+    </div>`;
+  }).join("");
+}
+const lineOf = (e) => (String(e).match(/line (\d+)/) || [, "?"])[1];
+
+function renderMain() {
+  const main = $("main");
+  const mon = state.mon;
+  if (!mon.files.length) {
+    main.innerHTML = `<p class="empty">No rule files yet. Create one with New file: easy rules for everyday automations, or Structured Text for PLC programs.</p>`;
+    return;
+  }
+  const file = state.file;
+  const f = mon.files.find((x) => x.file === file);
+  if (!f) { main.innerHTML = ""; return; }
+  const unit = mon.units.find((u) => u.unit === file) || { instances: [], globals: {} };
+  const head = `<div class="head"><h2>${esc(file)}</h2><span class="kind">${esc(kindOf(file))}</span>
+    <div class="tabs" role="group" aria-label="View">
+      <button type="button" data-tab="online" aria-pressed="${state.tab === "online"}">Online</button>
+      <button type="button" data-tab="source" aria-pressed="${state.tab === "source"}">Source</button>
+    </div></div>`;
+  const err = f.error ? `<div class="fileerr">This file has an error, so its last good version is still running. ${esc(f.error)}. <a href="#" data-goto="${esc(lineOf(f.error))}">Show in the source</a></div>` : "";
+  if (state.tab === "online") {
+    const body = unit.instances.length
+      ? unit.instances.map((i) => programHtml(file, i, unit)).join("")
+      : `<p class="empty">Nothing is running from this file.${f.error ? "" : " It has no programs yet: add one in the source."}</p>`;
+    main.innerHTML = head + err + body + activityHtml(file);
+  } else {
+    if (!main.querySelector("textarea") || main.dataset.file !== file) {
+      main.innerHTML = head + `<div id="srcbox"></div>`;
+      main.dataset.file = file;
+      renderEditor();
+    } else {
+      // Keep the editor as it is; refresh only the tabs.
+      main.querySelector(".head").outerHTML = head;
+    }
+  }
+  if (state.tab === "online") main.dataset.file = "";
+}
+
+function renderEditor() {
+  const file = state.file;
+  const box = $("srcbox");
+  if (!state.draft || state.draft.file !== file) {
+    state.draft = { file, text: state.source[file] ?? "", check: null };
+  }
+  const d = state.draft;
+  box.innerHTML = `
+    <div class="editor"><div class="gutter" id="gutter"></div><textarea id="src" spellcheck="false" aria-label="Source of ${esc(file)}"></textarea></div>
+    <div class="check" id="check" aria-live="polite"></div>
+    <div class="bar2">
+      <button class="btn primary" id="save" type="button">Save and run</button>
+      <button class="btn" id="revert" type="button">Discard changes</button>
+      ${file.endsWith(".rules") ? `<button class="btn" id="showst" type="button" aria-pressed="${state.showSt}">${state.showSt ? "Hide" : "Show"} Structured Text</button>` : ""}
+      <span class="spacer"></span>
+      <button class="btn danger" id="delete" type="button">Delete file</button>
+    </div>
+    <div class="stview" id="stview"></div>`;
+  const ta = $("src");
+  ta.value = d.text;
+  ta.addEventListener("input", () => { d.text = ta.value; d.check = null; updateEditor(); scheduleCheck(); });
+  ta.addEventListener("scroll", () => { $("gutter").scrollTop = ta.scrollTop; });
+  ta.addEventListener("keydown", (e) => {
+    if (e.key === "Tab" && !e.shiftKey) {
+      e.preventDefault();
+      ta.setRangeText("  ", ta.selectionStart, ta.selectionEnd, "end");
+      ta.dispatchEvent(new Event("input"));
+    } else if ((e.metaKey || e.ctrlKey) && e.key === "s") {
+      e.preventDefault();
+      save();
+    }
+  });
+  $("save").onclick = save;
+  $("revert").onclick = () => { d.text = state.source[file] ?? ""; ta.value = d.text; d.check = null; updateEditor(); scheduleCheck(0); };
+  $("delete").onclick = del;
+  if ($("showst")) $("showst").onclick = () => { state.showSt = !state.showSt; $("showst").textContent = `${state.showSt ? "Hide" : "Show"} Structured Text`; $("showst").setAttribute("aria-pressed", state.showSt); updateEditor(); };
+  updateEditor();
+  scheduleCheck(0);
+}
+
+function updateEditor() {
+  const d = state.draft;
+  if (!d || !$("src")) return;
+  const n = d.text.split("\n").length;
+  const errLine = d.check && !d.check.ok ? d.check.error.line : 0;
+  let g = "";
+  for (let k = 1; k <= n; k++) g += (k === errLine ? `<b>${k}</b>` : k) + "\n";
+  $("gutter").innerHTML = g;
+  $("gutter").scrollTop = $("src").scrollTop;
+  const changed = d.text !== (state.source[d.file] ?? "");
+  const c = $("check");
+  if (!d.check) { c.className = "check"; c.textContent = "Checking…"; }
+  else if (d.check.ok) {
+    c.className = "check ok";
+    const p = d.check.programs;
+    c.textContent = `No errors: ${p} program${p === 1 ? "" : "s"}.${changed ? " Save to run the changes." : ""}`;
+  } else {
+    const e = d.check.error;
+    // Easy-rules errors name the line only; the phrase they quote shows where in it.
+    let col = e.col;
+    const quoted = e.message.match(/`([^`]+)`/);
+    const text = d.text.split("\n")[e.line - 1] || "";
+    if (col <= 1 && quoted && text.toLowerCase().includes(quoted[1].toLowerCase())) col = text.toLowerCase().indexOf(quoted[1].toLowerCase()) + 1;
+    c.className = "check bad";
+    c.innerHTML = `<button type="button" id="jump">Line ${e.line}${col > 1 ? `, column ${col}` : ""}</button>: ${esc(e.message)}`;
+    $("jump").onclick = () => goto(e.line, col);
+  }
+  const save = $("save");
+  save.disabled = !changed;
+  save.textContent = d.check && !d.check.ok ? "Save without running" : "Save and run";
+  save.title = d.check && !d.check.ok ? "The file is saved; the previous version keeps running until the error is fixed" : "";
+  $("revert").disabled = !changed;
+  const sv = $("stview");
+  if (sv) sv.innerHTML = state.showSt && d.check?.ok && d.check.structured_text
+    ? `<h4 style="margin:0;font-size:13px;color:var(--muted)">What the rules run as, in Structured Text</h4><pre>${esc(d.check.structured_text)}</pre>` : "";
+}
+
+function goto(line, col) {
+  const ta = $("src");
+  if (!ta) return;
+  const lines = ta.value.split("\n");
+  let pos = 0;
+  for (let k = 0; k < line - 1 && k < lines.length; k++) pos += lines[k].length + 1;
+  pos += Math.max(0, (col || 1) - 1);
+  ta.focus();
+  ta.setSelectionRange(pos, pos);
+  const lh = parseFloat(getComputedStyle(ta).lineHeight) || 20;
+  ta.scrollTop = Math.max(0, (line - 4) * lh);
+}
+
+let checkTimer = 0, checkSeq = 0;
+function scheduleCheck(delay = 350) {
+  clearTimeout(checkTimer);
+  checkTimer = setTimeout(async () => {
+    const d = state.draft;
+    if (!d) return;
+    const seq = ++checkSeq;
+    try {
+      const r = await call("check", { file: d.file, source: d.text });
+      if (seq === checkSeq && state.draft === d) { d.check = r; updateEditor(); }
+    } catch (e) {
+      if (seq === checkSeq) { $("check").className = "check bad"; $("check").textContent = e.message; }
+    }
+  }, delay);
+}
+
+async function save() {
+  const d = state.draft;
+  if (!d || d.text === (state.source[d.file] ?? "")) return;
+  try {
+    const r = await call("save", { file: d.file, source: d.text });
+    state.source[d.file] = d.text;
+    toast(r.ok ? "Saved and running" : "Saved; the previous version keeps running until the error is fixed");
+    await refresh();
+    updateEditor();
+  } catch (e) { toast(e.message); }
+}
+async function del() {
+  const file = state.file;
+  if (!confirm(`Delete ${file}? Its programs stop at once.`)) return;
+  try {
+    await call("delete", { file });
+    delete state.source[file];
+    state.draft = null;
+    state.file = null;
+    toast(`Deleted ${file}`);
+    await refresh();
+  } catch (e) { toast(e.message); }
+}
+
+async function select(file, tab, jump) {
+  if (state.draft && state.draft.file !== file && state.draft.text !== (state.source[state.draft.file] ?? "")) {
+    if (!confirm(`Discard your unsaved changes to ${state.draft.file}?`)) return;
+  }
+  if (state.draft && state.draft.file !== file) state.draft = null;
+  state.file = file;
+  if (tab) state.tab = tab;
+  history.replaceState(null, "", "#" + new URLSearchParams({ file, tab: state.tab }));
+  if (state.source[file] === undefined) {
+    try { state.source[file] = (await call("read", { file })).source; } catch (e) { toast(e.message); }
+  }
+  renderTree();
+  renderMain();
+  if (jump) document.getElementById("p-" + jump)?.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+// Writing a value online.
+function openWrite(btn) {
+  closePop();
+  const path = btn.dataset.write, type = btn.dataset.type;
+  if (type === "BOOL") { write(path, btn.textContent.trim() !== "TRUE"); return; }
+  const r = btn.getBoundingClientRect();
+  const pop = document.createElement("form");
+  pop.className = "pop";
+  pop.style.left = Math.min(r.left, innerWidth - 270) + "px";
+  pop.style.top = r.bottom + 6 + "px";
+  const name = path.split("/").pop();
+  const hint = type === "TIME" ? "e.g. T#5m or 30s" : type === "TIME_OF_DAY" ? "e.g. 07:30" : type;
+  pop.innerHTML = `<label>New value for <b>${esc(name)}</b> <small style="color:var(--muted)">${esc(type)}</small></label>
+    <input value="${esc(btn.textContent.trim().replace(/^'|'$/g, ""))}" placeholder="${esc(hint)}" aria-label="New value">
+    <div class="err"></div>
+    <div class="row"><button class="btn" type="button" data-close>Cancel</button><button class="btn primary" type="submit">Write</button></div>`;
+  document.body.append(pop);
+  state.pop = pop;
+  const input = pop.querySelector("input");
+  input.focus();
+  input.select();
+  pop.querySelector("[data-close]").onclick = closePop;
+  pop.onsubmit = async (e) => {
+    e.preventDefault();
+    const raw = input.value.trim();
+    const num = /INT|BYTE|WORD|REAL/.test(type) && raw !== "" && !isNaN(+raw) ? +raw : raw;
+    const err = await write(path, num);
+    if (err) pop.querySelector(".err").textContent = err;
+    else closePop();
+  };
+}
+function closePop() { state.pop?.remove(); state.pop = null; }
+async function write(path, value) {
+  try {
+    await call("write", { path, value });
+    await refresh();
+    return null;
+  } catch (e) { toast(e.message); return e.message; }
+}
+
+// Events.
+document.addEventListener("click", async (e) => {
+  const t = e.target.closest("button, [data-file], [data-goto]");
+  if (!t) { if (state.pop && !e.target.closest(".pop")) closePop(); return; }
+  if (t.dataset.write) { openWrite(t); return; }
+  if (state.pop && !t.closest(".pop")) closePop();
+  if (t.dataset.goto) {
+    e.preventDefault();
+    await select(state.file, "source");
+    goto(+t.dataset.goto, 1);
+  } else if (t.dataset.file) {
+    await select(t.dataset.file, t.dataset.jump ? "online" : state.file === t.dataset.file ? state.tab : "online", t.dataset.jump);
+  } else if (t.dataset.tab) {
+    state.tab = t.dataset.tab;
+    history.replaceState(null, "", "#" + new URLSearchParams({ file: state.file, tab: state.tab }));
+    renderMain();
+  } else if (t.dataset.act) {
+    const key = t.dataset.key;
+    try {
+      if (t.dataset.act === "trigger") await call("trigger", { program: key });
+      else await call("enable", { program: key, enabled: t.dataset.act === "start" });
+      await refresh();
+    } catch (err) { toast(err.message); }
+  }
+});
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") closePop(); });
+document.addEventListener("toggle", (e) => {
+  const d = e.target;
+  if (d.matches?.("details.how")) d.open ? state.open.add(d.dataset.key) : state.open.delete(d.dataset.key);
+}, true);
+$("newbtn").onclick = () => { $("newform").hidden = false; $("newbtn").hidden = true; $("newname").focus(); };
+$("newcancel").onclick = () => { $("newform").hidden = true; $("newbtn").hidden = false; $("newerr").textContent = ""; };
+const TEMPLATES = {
+  rules: `# Easy rules. Name things the way you say them; saving runs the file.
+#
+# rule "Hallway light at night"
+# while motion in hallway and sun is down
+#   hallway light on
+#   keep 2 min after
+`,
+  st: (name) => `(* Structured Text (IEC 61131-3). Bind variables to entities with pragmas. *)
+{task 'on_change'}
+PROGRAM ${name}
+VAR
+  counter : INT;
+END_VAR
+END_PROGRAM
+`,
+};
+$("newform").onsubmit = async (e) => {
+  e.preventDefault();
+  const kind = $("newkind").value;
+  let name = $("newname").value.trim().replace(/\.(rules|st)$/i, "");
+  if (!name) { $("newerr").textContent = "Give the file a name."; return; }
+  const file = `${name}.${kind}`;
+  if (state.mon.files.some((f) => f.file === file)) { $("newerr").textContent = `${file} already exists.`; return; }
+  const prog = name.replace(/[^A-Za-z0-9_]/g, "_").replace(/^(\d)/, "_$1") || "Program";
+  const source = kind === "rules" ? TEMPLATES.rules : TEMPLATES.st(prog.charAt(0).toUpperCase() + prog.slice(1));
+  try {
+    await call("save", { file, source });
+    state.source[file] = source;
+    $("newform").hidden = true; $("newbtn").hidden = false; $("newname").value = ""; $("newerr").textContent = "";
+    await refresh();
+    await select(file, "source");
+  } catch (err) { $("newerr").textContent = err.message; }
+};
+
+// Polling: once a second while the page is visible.
+async function refresh() {
+  const mon = await call("monitor");
+  for (const u of mon.units) for (const i of u.instances) {
+    const prev = state.lastActions[i.key];
+    if (prev !== undefined && i.last_action && i.last_action !== prev) {
+      state.flash.add(i.key);
+      setTimeout(() => { state.flash.delete(i.key); document.getElementById("p-" + i.key)?.classList.remove("flash"); }, 900);
+    }
+    state.lastActions[i.key] = i.last_action;
+  }
+  state.mon = mon;
+  if (!state.file || !mon.files.some((f) => f.file === state.file)) state.file = mon.files[0]?.file ?? null;
+  for (const f of mon.files) {
+    if (f.file === state.file && state.source[f.file] === undefined) {
+      try { state.source[f.file] = (await call("read", { file: f.file })).source; } catch {}
+    }
+  }
+  renderTree();
+  if (!state.pop) renderMain();
+}
+function signinMessage(e) {
+  const m = e.message === "signin"
+    ? "Open this page from enbygg's sidebar, so it can use your sign-in."
+    : `The rules engine did not answer: ${e.message}`;
+  $("summary").textContent = "";
+  $("main").innerHTML = `<p class="empty">${esc(m)}</p>`;
+}
+async function start() {
+  const h = new URLSearchParams(location.hash.slice(1));
+  if (h.get("file")) state.file = h.get("file");
+  if (h.get("tab") === "source") state.tab = "source";
+  try {
+    await loadEntities();
+    await refresh();
+  } catch (e) { signinMessage(e); return; }
+  let n = 0;
+  setInterval(async () => {
+    if (document.hidden) return;
+    try {
+      if (++n % 10 === 0) await loadEntities();
+      if (state.tab === "online" || n % 3 === 0) await refresh();
+    } catch (e) { if (e.message === "signin") signinMessage(e); }
+  }, 1000);
+}
+start();
+</script>
+</body>
+</html>

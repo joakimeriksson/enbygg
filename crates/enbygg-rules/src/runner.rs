@@ -2,7 +2,7 @@
 //! deadlines, makes the service calls it asks for, loads rule files (and reloads them when
 //! they change), and shows each program instance as an `automation.*` entity.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -32,11 +32,42 @@ pub struct RulesConfig {
     pub options: Options,
 }
 
+type Reply = oneshot::Sender<Result<Json, String>>;
+
 enum Msg {
     Enable(Vec<String>, Option<bool>),
     Trigger(Vec<String>),
     Reload,
     Monitor(oneshot::Sender<Json>),
+    /// The PLC manager's requests: answered with JSON or an error message.
+    Manage(Manage, Reply),
+}
+
+enum Manage {
+    Read { file: String },
+    Check { file: String, source: String },
+    Save { file: String, source: String },
+    Delete { file: String },
+    Write { path: String, value: Json },
+    Enable { key: String, enabled: bool },
+    Trigger { key: String },
+}
+
+/// The most recent things the rules did, newest last, for the PLC manager.
+type Log = Arc<Mutex<VecDeque<Json>>>;
+const LOG_LEN: usize = 300;
+
+fn log(log: &Log, source: &str, kind: &str, text: impl Into<String>) {
+    let mut l = log.lock();
+    if l.len() >= LOG_LEN {
+        l.pop_front();
+    }
+    l.push_back(json!({
+        "ts": jiff::Timestamp::now().as_millisecond(),
+        "source": source,
+        "kind": kind,
+        "text": text.into(),
+    }));
 }
 
 #[derive(Default)]
@@ -57,7 +88,8 @@ pub fn start(hass: &Hass, config: RulesConfig) {
     hass.mark_loaded("automation");
     hass.mark_loaded("rules");
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
-    tokio::spawn(execute(hass.clone(), cmd_rx));
+    let activity: Log = Arc::default();
+    tokio::spawn(execute(hass.clone(), cmd_rx, activity.clone()));
     let tz = jiff::tz::TimeZone::get(&hass.config().time_zone)
         .unwrap_or_else(|_| jiff::tz::TimeZone::system());
     let mut engine = Engine::new();
@@ -76,12 +108,13 @@ pub fn start(hass: &Hass, config: RulesConfig) {
         cause: None,
         world_changed: false,
         saved_retain: HashMap::new(),
+        log: activity,
     };
     tokio::spawn(runner.run(rx));
 }
 
 /// Makes the engine's service calls in order, one at a time.
-async fn execute(hass: Hass, mut rx: mpsc::UnboundedReceiver<(Command, Context)>) {
+async fn execute(hass: Hass, mut rx: mpsc::UnboundedReceiver<(Command, Context)>, activity: Log) {
     while let Some((cmd, ctx)) = rx.recv().await {
         let r = cmd.request;
         let mut data = r.data;
@@ -93,6 +126,12 @@ async fn execute(hass: Hass, mut rx: mpsc::UnboundedReceiver<(Command, Context)>
             .await
         {
             tracing::warn!("{}: {}.{} failed: {e}", cmd.source, r.domain, r.service);
+            log(
+                &activity,
+                &cmd.source,
+                "error",
+                format!("{}.{} failed: {e}", r.domain, r.service),
+            );
         }
     }
 }
@@ -158,6 +197,32 @@ fn register_services(hass: &Hass, tx: &mpsc::UnboundedSender<Msg>, keys: &Keys) 
             }),
         );
     }
+    for service in [
+        "read", "check", "save", "delete", "write", "enable", "trigger",
+    ] {
+        let tx = tx.clone();
+        hass.register_service(
+            "rules",
+            service,
+            json!({"name": service, "description": "Used by the PLC manager.", "fields": {}}),
+            SupportsResponse::Only,
+            handler(move |call| {
+                let tx = tx.clone();
+                async move {
+                    let req = manage_request(service, &call.data).map_err(ServiceError::Invalid)?;
+                    let (otx, orx) = oneshot::channel();
+                    let _ = tx.send(Msg::Manage(req, otx));
+                    match orx.await {
+                        Ok(Ok(v)) => Ok(Some(v)),
+                        Ok(Err(e)) => Err(ServiceError::Invalid(e)),
+                        Err(_) => Err(ServiceError::Failed(
+                            "the rules engine is not running".into(),
+                        )),
+                    }
+                }
+            }),
+        );
+    }
     let tx = tx.clone();
     hass.register_service(
         "rules",
@@ -177,6 +242,44 @@ fn register_services(hass: &Hass, tx: &mpsc::UnboundedSender<Msg>, keys: &Keys) 
     );
 }
 
+/// Turn a `rules.*` service call into a request for the runner.
+fn manage_request(service: &str, data: &enbygg_core::ServiceData) -> Result<Manage, String> {
+    let text = |k: &str| -> Result<String, String> {
+        data.get(k)
+            .and_then(Json::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| format!("{k} is required"))
+    };
+    Ok(match service {
+        "read" => Manage::Read {
+            file: text("file")?,
+        },
+        "check" => Manage::Check {
+            file: text("file")?,
+            source: text("source")?,
+        },
+        "save" => Manage::Save {
+            file: text("file")?,
+            source: text("source")?,
+        },
+        "delete" => Manage::Delete {
+            file: text("file")?,
+        },
+        "write" => Manage::Write {
+            path: text("path")?,
+            value: data.get("value").cloned().ok_or("value is required")?,
+        },
+        "enable" => Manage::Enable {
+            key: text("program")?,
+            enabled: data.get("enabled").and_then(Json::as_bool).unwrap_or(true),
+        },
+        "trigger" => Manage::Trigger {
+            key: text("program")?,
+        },
+        _ => return Err(format!("unknown request {service}")),
+    })
+}
+
 struct Runner {
     hass: Hass,
     engine: Engine,
@@ -194,6 +297,7 @@ struct Runner {
     cause: Option<Context>,
     world_changed: bool,
     saved_retain: HashMap<String, Value>,
+    log: Log,
 }
 
 impl Runner {
@@ -305,10 +409,155 @@ impl Runner {
                         })
                         .collect()
                 };
-                let _ = reply.send(json!({"files": files, "units": self.engine.monitor()}));
+                let log: Vec<Json> = self.log.lock().iter().cloned().collect();
+                let _ = reply.send(json!({
+                    "files": files,
+                    "units": self.engine.monitor(),
+                    "log": log,
+                    "now": jiff::Timestamp::now().as_millisecond(),
+                }));
                 false
             }
+            Msg::Manage(req, reply) => {
+                let (result, run) = self.manage(req, now);
+                let _ = reply.send(result);
+                run
+            }
         }
+    }
+
+    /// The PLC manager's requests. Returns the answer and whether the engine should run.
+    fn manage(&mut self, req: Manage, now: i64) -> (Result<Json, String>, bool) {
+        match req {
+            Manage::Read { file } => (
+                self.file_path(&file).and_then(|p| {
+                    std::fs::read_to_string(&p)
+                        .map(|source| json!({"file": file, "source": source}))
+                        .map_err(|e| format!("cannot read {file}: {e}"))
+                }),
+                false,
+            ),
+            Manage::Check { file, source } => {
+                let r = self.file_path(&file).and_then(|p| {
+                    let compiler = self
+                        .compiler_for(&p)
+                        .ok_or_else(|| format!("{file}: not a .rules or .st file"))?;
+                    let world = self.world();
+                    Ok(
+                        match compiler.compile(&source, &world, &self.config.options) {
+                            Ok((unit, st)) => json!({
+                                "ok": true,
+                                "programs": unit.instances.len(),
+                                "structured_text": st,
+                            }),
+                            Err(e) => json!({"ok": false, "error": error_json(&e)}),
+                        },
+                    )
+                });
+                (r, false)
+            }
+            Manage::Save { file, source } => {
+                let path = match self.file_path(&file) {
+                    Ok(p) => p,
+                    Err(e) => return (Err(e), false),
+                };
+                let Some(compiler) = self.compiler_for(&path) else {
+                    return (Err(format!("{file}: not a .rules or .st file")), false);
+                };
+                let tmp = path.with_extension("saving");
+                let written =
+                    std::fs::write(&tmp, &source).and_then(|()| std::fs::rename(&tmp, &path));
+                if let Err(e) = written {
+                    let _ = std::fs::remove_file(&tmp);
+                    return (Err(format!("cannot save {file}: {e}")), false);
+                }
+                let loaded = self.load_file(&file, &path, compiler.as_ref(), false);
+                let state = self.files.entry(file.clone()).or_default();
+                state.stamp = std::fs::metadata(&path)
+                    .ok()
+                    .map(|m| (m.modified().unwrap_or(SystemTime::UNIX_EPOCH), m.len()));
+                let error = state.error.clone();
+                match &error {
+                    None => log(&self.log, &file, "info", "saved and running"),
+                    Some(e) => log(
+                        &self.log,
+                        &file,
+                        "error",
+                        format!("saved, but not running: {e}"),
+                    ),
+                }
+                self.publish();
+                (
+                    Ok(json!({
+                        "ok": error.is_none(),
+                        "error": error.as_ref().map(error_json),
+                        "running": loaded,
+                    })),
+                    loaded,
+                )
+            }
+            Manage::Delete { file } => {
+                let r = self.file_path(&file).and_then(|p| {
+                    std::fs::remove_file(&p).map_err(|e| format!("cannot delete {file}: {e}"))
+                });
+                if r.is_err() {
+                    return (r.map(|()| Json::Null), false);
+                }
+                self.files.remove(&file);
+                let removed = self.engine.remove(&file);
+                log(&self.log, &file, "info", "deleted");
+                self.publish();
+                (Ok(json!({"ok": true})), removed)
+            }
+            Manage::Write { path, value } => match self.engine.write_var(&path, &value) {
+                Ok(stored) => {
+                    let (unit, rest) = path.split_once('/').unwrap_or((&path, ""));
+                    log(&self.log, unit, "write", format!("{rest} := {stored}"));
+                    (Ok(json!({"ok": true, "value": stored})), true)
+                }
+                Err(e) => (Err(e), false),
+            },
+            Manage::Enable { key, enabled } => {
+                if !self.engine.set_enabled(&key, enabled, now) {
+                    return (Err(format!("no program {key}")), false);
+                }
+                log(
+                    &self.log,
+                    &key,
+                    "info",
+                    if enabled { "started" } else { "stopped" },
+                );
+                self.publish();
+                (Ok(json!({"ok": true})), true)
+            }
+            Manage::Trigger { key } => {
+                if !self.engine.trigger(&key) {
+                    return (Err(format!("no program {key}")), false);
+                }
+                log(&self.log, &key, "info", "run once by hand");
+                (Ok(json!({"ok": true})), true)
+            }
+        }
+    }
+
+    /// A rule file's path in the rules directory. Only plain names with a known extension:
+    /// no folders, no hidden files.
+    fn file_path(&self, file: &str) -> Result<PathBuf, String> {
+        let ok_chars = file
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | ' '));
+        if file.is_empty() || file.starts_with('.') || !ok_chars || file.len() > 100 {
+            return Err(format!(
+                "{file:?} is not a valid file name: use letters, digits, spaces, - and _"
+            ));
+        }
+        let path = self.config.dir.join(file);
+        if self.compiler_for(&path).is_none() {
+            return Err(format!(
+                "{file}: name it .rules (easy rules) or .st (Structured Text)"
+            ));
+        }
+        Ok(path)
     }
 
     fn now(&self) -> i64 {
@@ -332,6 +581,12 @@ impl Runner {
         let commands = self.engine.run(self.now(), clock, wall);
         let parent = self.cause.take().unwrap_or_else(|| Context::new(None));
         for c in commands {
+            let r = &c.request;
+            let what = match &r.entity_id {
+                Some(id) => format!("{}.{} {id}", r.domain, r.service),
+                None => format!("{}.{}", r.domain, r.service),
+            };
+            log(&self.log, &c.source, "action", what);
             tracing::debug!(
                 "{}: {}.{} {:?}",
                 c.source,
@@ -430,6 +685,14 @@ impl Runner {
                 }
                 state.error = None;
                 state.st = st;
+                if !first {
+                    log(
+                        &self.log,
+                        name,
+                        "info",
+                        format!("reloaded ({n} program{})", if n == 1 { "" } else { "s" }),
+                    );
+                }
                 tracing::info!(
                     "rules: {} {name} ({n} program{})",
                     if first { "loaded" } else { "reloaded" },
@@ -446,6 +709,7 @@ impl Runner {
                 // A retry after new entities appeared repeats unchanged errors: say them once.
                 if state.error.as_ref() != Some(&e) {
                     tracing::error!("rules: {name}, {e}{kept}");
+                    log(&self.log, name, "error", format!("{e}{kept}"));
                 }
                 state.error = Some(e);
                 false
@@ -551,6 +815,10 @@ impl Runner {
             Err(e) => tracing::warn!("rules: cannot save RETAIN variables: {e}"),
         }
     }
+}
+
+fn error_json(e: &SourceError) -> Json {
+    json!({"line": e.line, "col": e.col, "message": e.message})
 }
 
 fn entity_value(s: &enbygg_core::State) -> EntityValue {

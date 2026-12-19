@@ -409,11 +409,28 @@ an automation turned on. enbygg handles both:
 
 Every variable has a current value. The `rules.monitor` service returns, for every file, its
 compile error if any and the generated Structured Text, and for every instance its variables with
-live values, timer elapsed times, scan count, overruns and status. The planned rule view in the
-frontend shows the same as a PLC IDE's online view: the program with true/false and remaining times
-inline, so "why didn't it fire?" is answered by reading the screen. Each rule is an `automation.*`
-entity (state `on`, `off`, or `unavailable` with the error), so the HA frontend can switch rules on
-and off and trigger them.
+live values, timer elapsed times, scan count, overruns and status, plus a log of recent actions,
+saves, writes and errors.
+
+**The PLC manager (done)** is a sidebar page (`/enbygg/plc`, admins only) built on that:
+
+- every file and program, with status (running, stopped, faulted) and when it last fired;
+- an online view per program: what it reads and controls (with entity names and current states),
+  timers as progress bars that count between scans, and the program's logic with each value shown
+  inline, as a PLC IDE does. Easy rules show their own words first; the Structured Text they become
+  is one click away;
+- online write: click a variable's value to write it, typed by its declaration (`T#5m`, `16#FF`,
+  `07:30`). Variables tied to an entity are refused, since the next scan would undo the write;
+- start, stop and run-once per program;
+- a source editor that checks as you type (errors point at the line, with the suggested fix), and
+  saves with an online change: the file runs at once, and a file with an error is saved but the
+  previous version keeps running;
+- creating and deleting files.
+
+It talks to the engine through `rules.read`, `rules.check`, `rules.save`, `rules.delete`,
+`rules.write`, `rules.enable` and `rules.trigger`, which only admins may call. Each rule is also an
+`automation.*` entity (state `on`, `off`, or `unavailable` with the error), so the HA frontend can
+switch rules on and off and trigger them.
 
 ### Ways to write rules
 
@@ -621,7 +638,7 @@ Pick wasmi unless it misses the tiny budget by more than 2 MiB or its call overh
 |---|---|---|
 | **M0** | Kernel, HA API, auth, demo integration | The official frontend logs in, shows demo entities and toggles them; unit tests pass |
 | **M1** | Persistence of registries (done), rules engine with Structured Text and the rules DSL (done), live monitoring, Zigbee2MQTT (done: plugin on its own device list, and a built-in broker), differential test harness | A real Zigbee2MQTT home runs on a Pi with DSL rules; replay tests in CI |
-| **M2** | UI rule builder and online-monitoring view; plugin SDK, WASM plugin host (wasmi) and capability manifest (done), process plugins | An unmodified ST program runs; a DSL rule written in the UI builder runs; a sandboxed WASM integration controls a real device |
+| **M2** | UI rule builder and online-monitoring view (done: the PLC manager); plugin SDK, WASM plugin host (wasmi) and capability manifest (done), process plugins | An unmodified ST program runs; a DSL rule written in the UI builder runs; a sandboxed WASM integration controls a real device |
 | **M3** | ESPHome, Matter, history (done), HA import, plain-English rules | Daily driver for a typical home |
 
 ## 13. Open questions

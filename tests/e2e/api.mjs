@@ -131,6 +131,28 @@ ok(after.result.find((s) => s.entity_id === "light.hallway").state === "on", "ar
 await resultOf(send({ type: "config/entity_registry/update", entity_id: "light.hallway", name: null, area_id: null }));
 ok((await resultOf(send({ type: "config/area_registry/delete", area_id: attic.result.area_id }))).success, "area deleted");
 
+// The PLC manager: check, save, monitor, write a value online, delete.
+const rules = (service, data) => resultOf(send({ type: "call_service", domain: "rules", service, service_data: data, return_response: true }));
+const panels = await resultOf(send({ type: "get_panels" }));
+ok(panels.result.plc?.config?.url === "/enbygg/plc", "PLC panel listed");
+const typo = await rules("check", { file: "e2e.rules", source: 'rule "x"\nwhen front door opens\n  hallway lite on\n' });
+ok(typo.result.response.ok === false && /did you mean/.test(typo.result.response.error.message), "check finds a typo and suggests a fix");
+const escape = await rules("save", { file: "../escape.st", source: "x" });
+ok(escape.success === false, "file names cannot leave the rules folder");
+const prog = "{task 'on_change'}\nPROGRAM E2e\nVAR\n  n : INT;\n  flag : BOOL;\nEND_VAR\nEND_PROGRAM\n";
+const saved = await rules("save", { file: "e2e_test.st", source: prog });
+ok(saved.result.response.ok === true, "save runs a new file at once");
+const w = await rules("write", { path: "e2e_test.st/E2e/n", value: "16#20" });
+ok(w.result.response.value === 32, "online write, typed by the declaration");
+const mon = await rules("monitor", {});
+const unit = mon.result.response.units.find((u) => u.unit === "e2e_test.st");
+ok(unit?.instances[0].vars.n === 32 && unit.instances[0].types.n === "INT", "monitor shows the written value and its type");
+ok(mon.result.response.log.some((l) => l.source === "e2e_test.st" && l.kind === "write"), "activity log records the write");
+ok((await rules("read", { file: "e2e_test.st" })).result.response.source === prog, "read returns the saved source");
+ok((await rules("delete", { file: "e2e_test.st" })).result.response.ok, "delete stops and removes the file");
+const gone = await rules("monitor", {});
+ok(!gone.result.response.units.some((u) => u.unit === "e2e_test.st"), "deleted file no longer runs");
+
 ws.close();
 console.log("ALL PASSED");
 process.exit(0);

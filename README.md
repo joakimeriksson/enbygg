@@ -53,8 +53,11 @@ END_PROGRAM
 Each `.rules` rule is translated to Structured Text, so both follow IEC 61131-3 timing and scan
 semantics ([conformance table](docs/design.md#iec-61131-3-conformance)). Errors name the line and
 suggest fixes; a broken file leaves the previous version running. The first start writes examples
-that use the demo's entities. The `rules.monitor` action returns live values of every rule and the
-Structured Text generated from `.rules` files.
+that use the demo's entities.
+
+The **PLC** page in the sidebar manages them: every program's live values inline in its logic,
+timers counting down, online writes, start/stop/run once, and an editor that checks as you type
+and runs the file as soon as you save it.
 
 ## History and graphs
 

@@ -61,6 +61,8 @@ struct Instance {
     last_run: Option<i64>,
     /// Wall-clock µs of the last scan that issued commands (`last_triggered`).
     last_action: Option<i64>,
+    /// Wall-clock µs of the last scan, so a monitor can tell how old its values are.
+    last_scan_wall: Option<i64>,
     /// This instance's entry in `Engine::deadlines`.
     deadline: Option<i64>,
     /// Entity numbers of `code.inputs` and `code.outputs`.
@@ -230,6 +232,7 @@ impl Engine {
                 overruns,
                 last_run: None,
                 last_action,
+                last_scan_wall: None,
                 deadline: None,
                 in_ids: Vec::new(),
                 out_ids: Vec::new(),
@@ -495,6 +498,7 @@ impl Engine {
         inst.dirty = false;
         inst.scans += 1;
         inst.last_run = Some(now);
+        inst.last_scan_wall = Some(self.wall_us);
         if let Err(f) = result {
             tracing::error!("{}: stopped: {f}", key(&u.name, &inst.spec.name));
             inst.status = Status::Faulted(f);
@@ -670,9 +674,20 @@ impl Engine {
                         Status::Stopped => json!("stopped"),
                         Status::Faulted(f) => json!({"fault": f.to_string()}),
                     };
+                    let types: Map<String, Json> = i
+                        .spec
+                        .code
+                        .slots
+                        .iter()
+                        .filter(|s| s.visible)
+                        .map(|s| (s.path.clone(), json!(s.ty.name())))
+                        .collect();
                     json!({
+                        "key": key(&u.name, &i.spec.name),
                         "name": i.spec.name,
                         "program": i.spec.code.name,
+                        "last_action": i.last_action.map(|us| us / 1000),
+                        "last_scan": i.last_scan_wall.map(|us| us / 1000),
                         "title": i.spec.code.title,
                         "task": task_json(&i.spec.task),
                         "status": status,
@@ -681,10 +696,21 @@ impl Engine {
                         "inputs": i.spec.code.inputs.iter().map(|b| json!({"var": b.var, "entity": b.entity})).collect::<Vec<_>>(),
                         "outputs": i.spec.code.outputs.iter().map(|b| json!({"var": b.var, "entity": b.entity})).collect::<Vec<_>>(),
                         "vars": vars,
+                        "types": types,
                     })
                 })
                 .collect();
-            units.push(json!({"unit": u.name, "globals": globals, "instances": instances}));
+            let global_types: Map<String, Json> = u
+                .global_info
+                .iter()
+                .map(|s| (s.path.clone(), json!(s.ty.name())))
+                .collect();
+            units.push(json!({
+                "unit": u.name,
+                "globals": globals,
+                "global_types": global_types,
+                "instances": instances,
+            }));
         }
         Json::Array(units)
     }
@@ -735,6 +761,74 @@ impl Engine {
         i.slots.get(s).cloned()
     }
 
+    /// Write a variable online, like a PLC IDE's "write value": `unit/instance/path`, or
+    /// `unit//path` for a global. The program sees the new value on its next scan, which is
+    /// requested at once. Variables bound to an entity are refused: an input is overwritten
+    /// by the next scan, and an output follows the program. Returns the value as stored.
+    pub fn write_var(&mut self, path: &str, value: &Json) -> Result<Json, String> {
+        let mut parts = path.splitn(3, '/');
+        let (unit, inst, var) = match (parts.next(), parts.next(), parts.next()) {
+            (Some(u), Some(i), Some(v)) if !v.is_empty() => (u, i, v),
+            _ => return Err(format!("{path:?} is not unit/program/variable")),
+        };
+        let ui = self
+            .units
+            .iter()
+            .position(|u| u.name == unit)
+            .ok_or_else(|| format!("no file {unit:?}"))?;
+        let bound = |b: &[Binding]| b.iter().any(|b| b.var.eq_ignore_ascii_case(var));
+        let u = &mut self.units[ui];
+        let touched: Vec<usize> = if inst.is_empty() {
+            if bound(&u.global_inputs) || bound(&u.global_outputs) {
+                return Err(format!(
+                    "{var} is tied to an entity; change the entity instead"
+                ));
+            }
+            let si = u
+                .global_info
+                .iter()
+                .position(|s| s.path.eq_ignore_ascii_case(var))
+                .ok_or_else(|| format!("no global {var:?} in {unit}"))?;
+            let v = parse_value(u.global_info[si].ty, value)?;
+            u.globals[si] = v;
+            (0..u.instances.len()).collect()
+        } else {
+            let ii = u
+                .instances
+                .iter()
+                .position(|i| i.spec.name.eq_ignore_ascii_case(inst))
+                .ok_or_else(|| format!("no program {inst:?} in {unit}"))?;
+            let i = &mut u.instances[ii];
+            if bound(&i.spec.code.inputs) || bound(&i.spec.code.outputs) {
+                return Err(format!(
+                    "{var} is tied to an entity; change the entity instead"
+                ));
+            }
+            let si = i
+                .spec
+                .code
+                .slots
+                .iter()
+                .position(|s| s.visible && s.path.eq_ignore_ascii_case(var))
+                .ok_or_else(|| format!("no variable {var:?} in {inst}"))?;
+            let ty = i.spec.code.slots[si].ty;
+            i.slots[si] = parse_value(ty, value)?;
+            vec![ii]
+        };
+        let mut stored = Json::Null;
+        if let Some(v) = self.var(path) {
+            stored = v.to_json();
+        }
+        for ii in touched {
+            let i = &mut self.units[ui].instances[ii];
+            i.dirty = true;
+            if matches!(i.spec.task.kind, TaskKind::OnChange) && i.status == Status::Running {
+                self.pending.push((ui, ii));
+            }
+        }
+        Ok(stored)
+    }
+
     pub fn status(&self, key_: &str) -> Option<Status> {
         self.instances()
             .into_iter()
@@ -761,6 +855,122 @@ fn display(ty: Ty, v: &Value) -> Json {
         (Ty::Tod, Value::Time(t)) => crate::value::format_tod(*t).into(),
         (_, v) => v.to_json(),
     }
+}
+
+/// A value typed in a monitoring view, for a variable of type `ty`.
+fn parse_value(ty: Ty, v: &Json) -> Result<Value, String> {
+    let bad = || format!("{v} is not a {}", ty.name());
+    let text = v.as_str().map(str::trim);
+    let value = match ty {
+        Ty::Bool => match (v, text.map(str::to_ascii_uppercase).as_deref()) {
+            (Json::Bool(b), _) => Value::Bool(*b),
+            (Json::Number(n), _) if n.as_i64() == Some(0) || n.as_i64() == Some(1) => {
+                Value::Bool(n.as_i64() == Some(1))
+            }
+            (_, Some("TRUE" | "1" | "ON")) => Value::Bool(true),
+            (_, Some("FALSE" | "0" | "OFF")) => Value::Bool(false),
+            _ => return Err(bad()),
+        },
+        Ty::String => Value::Str(Arc::from(text.ok_or_else(bad)?)),
+        Ty::Time => match (v, text) {
+            (Json::Number(n), _) => Value::Time((n.as_f64().ok_or_else(bad)? * 1000.0) as i64),
+            (_, Some(t)) => Value::Time(parse_duration(t).ok_or_else(bad)?),
+            _ => return Err(bad()),
+        },
+        Ty::Tod => Value::Time(parse_tod_literal(text.ok_or_else(bad)?).ok_or_else(bad)?),
+        t if t.is_real() => Value::Real(match (v, text) {
+            (Json::Number(n), _) => n.as_f64().ok_or_else(bad)?,
+            (_, Some(t)) => t.replace('_', "").parse().map_err(|_| bad())?,
+            _ => return Err(bad()),
+        }),
+        _ => {
+            let i = match (v, text) {
+                (Json::Number(n), _) => n.as_i64().ok_or_else(bad)?,
+                (Json::Bool(b), _) => i64::from(*b),
+                (_, Some(t)) => parse_int(t).ok_or_else(bad)?,
+                _ => return Err(bad()),
+            };
+            Value::Int(i)
+        }
+    };
+    Ok(ty.normalize(value))
+}
+
+/// `42`, `16#FF`, `2#1010`, `8#17`, with `_` separators.
+fn parse_int(t: &str) -> Option<i64> {
+    let t = t.replace('_', "");
+    match t.split_once('#') {
+        Some(("16", d)) => i64::from_str_radix(d, 16).ok(),
+        Some(("8", d)) => i64::from_str_radix(d, 8).ok(),
+        Some(("2", d)) => i64::from_str_radix(d, 2).ok(),
+        Some(_) => None,
+        None => t.parse().ok(),
+    }
+}
+
+/// `T#1h30m`, `TIME#2.5s`, `500ms`, `-T#5s`, in microseconds.
+pub(crate) fn parse_duration(t: &str) -> Option<i64> {
+    let (neg, t) = match t.strip_prefix('-') {
+        Some(r) => (true, r),
+        None => (false, t),
+    };
+    let lower = t.to_ascii_lowercase().replace('_', "");
+    let body = lower
+        .strip_prefix("time#")
+        .or_else(|| lower.strip_prefix("t#"))
+        .unwrap_or(&lower);
+    if body.is_empty() {
+        return None;
+    }
+    let mut total = 0.0f64;
+    let mut rest = body;
+    while !rest.is_empty() {
+        let n = rest
+            .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+            .unwrap_or(rest.len());
+        let num: f64 = rest[..n].parse().ok()?;
+        rest = &rest[n..];
+        let (unit_us, len) = if rest.starts_with("ms") {
+            (1e3, 2)
+        } else if rest.starts_with("us") {
+            (1.0, 2)
+        } else if rest.starts_with('d') {
+            (86_400e6, 1)
+        } else if rest.starts_with('h') {
+            (3_600e6, 1)
+        } else if rest.starts_with('m') {
+            (60e6, 1)
+        } else if rest.starts_with('s') {
+            (1e6, 1)
+        } else {
+            return None;
+        };
+        total += num * unit_us;
+        rest = &rest[len..];
+    }
+    let us = total.round() as i64;
+    Some(if neg { -us } else { us })
+}
+
+/// `TOD#07:30`, `07:30:15`, in microseconds after midnight.
+fn parse_tod_literal(t: &str) -> Option<i64> {
+    let lower = t.to_ascii_lowercase();
+    let body = lower
+        .strip_prefix("time_of_day#")
+        .or_else(|| lower.strip_prefix("tod#"))
+        .unwrap_or(&lower);
+    let mut it = body.split(':');
+    let h: i64 = it.next()?.parse().ok()?;
+    let m: i64 = it.next()?.parse().ok()?;
+    let s: f64 = it.next().map_or(Some(0.0), |s| s.parse().ok())?;
+    if it.next().is_some()
+        || !(0..24).contains(&h)
+        || !(0..60).contains(&m)
+        || !(0.0..60.0).contains(&s)
+    {
+        return None;
+    }
+    Some((h * 3600 + m * 60) * 1_000_000 + (s * 1e6).round() as i64)
 }
 
 /// Copy values from an old slot layout into a new one where path and type match.

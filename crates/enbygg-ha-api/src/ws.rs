@@ -415,7 +415,10 @@ impl Conn {
             ),
             "get_config" => result(id, app.config_json()),
             "get_services" => result(id, app.hass.services().describe()),
-            "get_panels" => result(id, frontend::panels(app.history.is_some())),
+            "get_panels" => result(
+                id,
+                frontend::panels(app.history.is_some(), app.hass.is_loaded("rules")),
+            ),
             "auth/current_user" => result(id, self.user.to_json()),
 
             "subscribe_events" => {
@@ -623,6 +626,11 @@ impl Conn {
             .get("return_response")
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        if crate::admin_only(&domain, &service) && !self.user.is_admin {
+            let reply = error(id, "unauthorized", "only an administrator can change rules");
+            let _ = self.tasks.send(Done::Send(vec![reply]));
+            return;
+        }
         let ctx = Context::new(Some(self.user.id.clone()));
         let hass = self.app.hass.clone();
         let tx = self.tasks.clone();
