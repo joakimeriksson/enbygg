@@ -217,6 +217,7 @@ dependencies = [
  "enbygg-plugin-host",
  "enbygg-plugin-hue",
  "enbygg-plugin-modbus",
+ "enbygg-plugin-mqtt",
  "enbygg-plugin-ntfy",
  "enbygg-plugin-p1",
  "enbygg-plugin-zigbee2mqtt",
@@ -387,6 +388,15 @@ dependencies = [
  "serde",
  "serde_json",
  "toml",
+]
+
+[[package]]
+name = "enbygg-plugin-mqtt"
+version = "0.1.0"
+dependencies = [
+ "enbygg-mqtt",
+ "enbygg-plugin",
+ "serde_json",
 ]
 
 [[package]]

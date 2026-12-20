@@ -17,6 +17,7 @@ enbygg-mqtt = { path = "crates/enbygg-mqtt" }
 enbygg-mqtt-broker = { path = "crates/enbygg-mqtt-broker" }
 enbygg-plugin = { path = "crates/enbygg-plugin" }
 enbygg-plugin-zigbee2mqtt = { path = "plugins/zigbee2mqtt" }
+enbygg-plugin-mqtt = { path = "plugins/mqtt" }
 enbygg-plugin-host = { path = "crates/enbygg-plugin-host" }
 enbygg-plugin-dirigera = { path = "plugins/dirigera" }
 enbygg-plugin-hue = { path = "plugins/hue" }

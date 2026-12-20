@@ -182,9 +182,14 @@ integrations, in four layers:
    rules, the UI and the API work for every device unchanged.
 2. **Generic bridges for self-describing protocols**, no per-device code:
    - **Zigbee2MQTT's own device list** (done): typed descriptions of every device, so no HA
-     discovery and no Jinja templates. HA's MQTT discovery format is deliberately not used: its
-     templates are one of the HA features enbygg leaves out. Tasmota and Z-Wave JS get native
-     plugins the same way, through their own descriptions.
+     discovery and no Jinja templates. Tasmota and Z-Wave JS get native plugins the same way,
+     through their own descriptions.
+   - **HA MQTT discovery, read as data** (done, `plugins/mqtt`): for bridges and firmwares that
+     only announce themselves that way (a ThermIQ heat pump bridge, OpenMQTTGateway, home-made
+     scripts). There is still no template engine: a `value_template` that only points at a field
+     (`{{ value_json.a.b }}`, optionally `| float`, `| int`, `| round(n)`) is read directly, and
+     anything more is skipped and named in the log. Sensors and binary sensors only; nothing is
+     written to the devices.
    - **ESPHome** (devices list their own entities), **Matter** (standard device types).
    - One plugin per ecosystem, not per device: Z-Wave JS, Shelly, Hue, DIRIGERA.
 3. **Devices described as config, not code**: Modbus profiles (done, below): "these registers,

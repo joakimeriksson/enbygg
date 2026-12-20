@@ -268,6 +268,31 @@ password = "…"
   supported yet; skipping Radiator"), and colour (lights are offered with brightness and colour
   temperature).
 
+### Other MQTT devices (`use = "mqtt"`)
+
+Many bridges and firmwares announce their values with Home Assistant's MQTT discovery
+(`homeassistant/…/config`): Tasmota, OpenMQTTGateway, a ThermIQ heat-pump bridge, home-made
+scripts. This plugin reads those announcements as plain data, so the sensors appear by themselves
+with their names, units and device:
+
+```toml
+[[plugin]]
+use = "mqtt"
+host = "192.168.1.20"        # the broker the devices publish to
+# username = "enbygg"
+# password = "…"
+# discovery_prefix = "homeassistant"
+```
+
+- **No templates.** A `value_template` that only points at a field
+  (`{{ value_json.temperature }}`, optionally with `| float`, `| int` or `| round(1)`) is read
+  directly; anything more is skipped, and the log names the announcement and the template.
+- **Supported:** sensors (numbers and text) and binary sensors, short key names (`stat_t`, `dev`, …)
+  and the `~` topic base, availability topics, and `expire_after`: a bridge that stops publishing
+  makes its values unavailable instead of frozen.
+- **Read-only.** Switches, climate and the rest are listed in the log, and nothing is ever sent to
+  the devices.
+
 ### Modbus devices (`use = "modbus"`)
 
 Ventilation units, heat pumps, inverters and meters with Modbus. Devices on RS-485 (Modbus RTU)
