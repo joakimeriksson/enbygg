@@ -565,6 +565,16 @@ impl History {
             line.points
                 .extend(thinned.into_iter().map(|(t, v)| [t as f64, v, v, v]));
         }
+        // A value holds until the next reading: carry the newest one to the end of the window
+        // (or to now), so a sensor that hasn't changed still draws a line. Not past a reading
+        // that ended it, such as "unavailable".
+        let last_num = raw.last().and_then(|s| s.val.num());
+        let hold_to = end.min(crate::now_ms());
+        if let (Some(v), Some(last)) = (last_num, line.points.last().copied())
+            && (last[0] as Ms) < hold_to
+        {
+            line.points.push([hold_to as f64, v, v, v]);
+        }
         Some(line)
     }
 }

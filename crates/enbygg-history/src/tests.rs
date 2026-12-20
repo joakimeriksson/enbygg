@@ -376,3 +376,35 @@ fn size_per_reading() {
     );
     assert!(per < 4.0, "{per:.2} bytes a reading");
 }
+
+#[test]
+fn graph_holds_the_last_value_to_the_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = History::open_at(dir.path(), cfg(), T0).unwrap();
+    // One reading, then nothing: the sensor still reads 3 an hour later.
+    temp(&h, 3.0, T0 + 1000);
+    let end = T0 + HOUR;
+    let g = h
+        .graph("sensor.attic_temperature", T0, end, Some(500))
+        .unwrap();
+    assert_eq!(
+        g.points,
+        vec![
+            [(T0 + 1000) as f64, 3.0, 3.0, 3.0],
+            [end as f64, 3.0, 3.0, 3.0]
+        ],
+        "a flat line to the end, not a lone point"
+    );
+
+    // Not past "unavailable": the line stops where the value did.
+    h.record(&state(
+        "sensor.attic_temperature",
+        "unavailable",
+        T0 + 2000,
+        json!({}),
+    ));
+    let g = h
+        .graph("sensor.attic_temperature", T0, end, Some(500))
+        .unwrap();
+    assert_eq!(g.points.len(), 1, "{:?}", g.points);
+}
