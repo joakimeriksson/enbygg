@@ -90,6 +90,7 @@ Python integrations in-process.
 | `enbygg-plugin` | Plugin SDK: events, actions, typed entities, test harness, WebAssembly export (§6) | done |
 | `enbygg-plugin-host` | Runs plugins natively or in wasmi; manifest-checked network, pinned TLS, supervision (§6) | done |
 | `plugins/p1`, `plugins/dirigera` | Example plugins: P1/HAN meters, IKEA DIRIGERA (§6) | done |
+| `plugins/modbus`, `enbygg-modbus` | Modbus devices from profiles, and the Modbus protocol without I/O or `std` (also for ESP32 firmware) (§6) | done |
 | process runtime | Plugins as separate processes, same events and actions as JSON lines | M2 |
 | `enbygg-history` | History: a compressed time-series store with downsampling and a size budget; HA's history, statistics and energy commands; graphs (§8) | done |
 | `enbygg-esphome`, `enbygg-matter` | Native integrations | M3 |
@@ -129,7 +130,7 @@ compiles only what it uses.
 
 ### Typed domains
 
-Each entity domain (light, switch, sensor, binary_sensor; climate and cover later) has:
+Each entity domain (light, switch, sensor, binary_sensor, select; climate and cover later) has:
 
 - a typed **state** (`LightState { is_on, brightness, color_mode, color_temp_kelvin, … }`),
 - a typed **command** (`TurnOn { brightness, color_temp_kelvin, transition }`), parsed and validated
@@ -176,8 +177,8 @@ state to HA's state string and attributes in one place, so every integration get
 HA grew one integration per vendor (over 2,000). enbygg aims for the same coverage with few
 integrations, in four layers:
 
-1. **Device types in the core, typed** (§4): light, switch, sensor, binary_sensor now; cover,
-   climate, lock, fan, button, number, select and event next. Every plugin maps onto these, so
+1. **Device types in the core, typed** (§4): light, switch, sensor, binary_sensor and select
+   now; cover, climate, lock, fan, button, number and event next. Every plugin maps onto these, so
    rules, the UI and the API work for every device unchanged.
 2. **Generic bridges for self-describing protocols**, no per-device code:
    - **Zigbee2MQTT's own device list** (done): typed descriptions of every device, so no HA
@@ -186,8 +187,8 @@ integrations, in four layers:
      plugins the same way, through their own descriptions.
    - **ESPHome** (devices list their own entities), **Matter** (standard device types).
    - One plugin per ecosystem, not per device: Z-Wave JS, Shelly, Hue, DIRIGERA.
-3. **Devices described as config, not code** (planned): "poll this URL or topic, map these JSON
-   fields to these sensors", shareable like Tasmota templates.
+3. **Devices described as config, not code**: Modbus profiles (done, below): "these registers,
+   this scaling, these names", shareable as files. Next: the same for HTTP JSON and MQTT topics.
 4. **Plugins with code** for vendor APIs, cloud services and anything needing logic.
 
 ### The plugin model (done)
@@ -270,6 +271,33 @@ community libraries:
   order, one request in flight per device.
 - **Failures:** disconnects back off 1 s → 60 s; a refused token starts pairing again with the
   same pin; a changed certificate stops the plugin with instructions.
+
+**Modbus (`plugins/modbus`, `enbygg-modbus`).** Devices described by profiles, not code:
+- **`enbygg-modbus`** is the protocol only: PDUs for both client and server, Modbus TCP (MBAP)
+  and Modbus RTU (CRC-16, frame lengths, the 3.5-character gap). No dependencies, `no_std`, no
+  allocator: the same code builds for the plugin (also as WebAssembly), the simulators, and
+  ESP32 firmware (checked against `riscv32imac-unknown-none-elf`, the C3/C6 target).
+- **Profiles** (`plugins/modbus/profiles/*.toml`): registers with type (u16, i16, u32, i32, f32,
+  word order), scale and offset, unit and device class, named values, single bits, and which
+  are writable. `offset` maps the manual's numbering to protocol addresses, since manuals count
+  from 0 or 1. An `[identify]` register names the model before polling starts.
+- **Entities:** numbers become sensors, named values text sensors, or selects when writable;
+  bits become binary sensors, writable coils switches. Names get the device's name in front.
+- **Polling:** registers are grouped into as few reads as `max_block` and `max_gap` allow,
+  sent one at a time (an RS-485 bus has one master). A failing read makes only its own entities
+  unavailable; an unreachable unit is logged once; three silent requests reconnect. Writes go
+  before the next read and are read back.
+- **Safety:** read-only unless the profile marks a register writable; `read_only = true` stops
+  all writes; registers whose writes go to EEPROM (`persistent`) are refused unless
+  `allow_persistent_writes = true`, because rules could wear the memory out.
+- **First profile:** Systemair residential units (D24810 manual: VR, VTC, VTR, VSR with the CD
+  panel). A simulator (`examples/sim_systemair.rs`) implements the same map, including the
+  manual's "unlisted registers read 0" and the gateway's "no answer from that unit".
+
+**ESP32 as RS-485 node (planned).** The board polls RTU devices itself and talks to enbygg over
+MQTT (enbygg's broker), in one enbygg format: the board describes itself and its typed values,
+sends changes, takes commands, and later runs PLC programs (§7). It gets its profiles from
+enbygg, so the same profile file works through a cheap Modbus TCP gateway or on the board.
 
 **Tests.** Both plugins are unit-tested with the harness (20 tests) and end to end through the
 host: P1 against a TCP meter that drops the connection, DIRIGERA against a mock hub over real TLS

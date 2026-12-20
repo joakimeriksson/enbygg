@@ -78,6 +78,8 @@ fn builtin_plugins() -> Vec<Arc<dyn enbygg_plugin_host::Factory>> {
     out.push(enbygg_plugin_host::native::<enbygg_plugin_dirigera::Dirigera>());
     #[cfg(feature = "hue")]
     out.push(enbygg_plugin_host::native::<enbygg_plugin_hue::Hue>());
+    #[cfg(feature = "modbus")]
+    out.push(enbygg_plugin_host::native::<enbygg_plugin_modbus::Modbus>());
     #[cfg(feature = "zigbee2mqtt")]
     out.push(enbygg_plugin_host::native::<
         enbygg_plugin_zigbee2mqtt::Zigbee2Mqtt,
@@ -135,9 +137,15 @@ fn plugin_instances(
                 continue;
             }
         };
-        let id = text("id").unwrap_or_else(|| match text("host") {
-            Some(h) => format!("{base}-{h}"),
-            None => base.clone(),
+        // Devices sharing a gateway (Modbus units on one RS-485 bus) differ by `unit`.
+        let unit = t.get("unit").map(|u| match u {
+            toml::Value::String(s) => s.clone(),
+            other => other.to_string(),
+        });
+        let id = text("id").unwrap_or_else(|| match (text("host"), unit) {
+            (Some(h), Some(u)) => format!("{base}-{h}-{u}"),
+            (Some(h), None) => format!("{base}-{h}"),
+            _ => base.clone(),
         });
         let id = enbygg_plugin_host::instance_id(&id);
         if !ids.insert(id.clone()) {

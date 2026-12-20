@@ -2,6 +2,7 @@
 
 pub mod homeassistant;
 pub mod light;
+pub mod select;
 pub mod sensor;
 pub mod sun;
 pub mod switch;
@@ -13,4 +14,5 @@ pub fn setup(hass: &Hass) {
     homeassistant::setup(hass);
     light::setup(hass);
     switch::setup(hass);
+    select::setup(hass);
 }

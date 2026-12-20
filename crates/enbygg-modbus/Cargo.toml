@@ -1,0 +1,12 @@
+[package]
+name = "enbygg-modbus"
+description = "Modbus PDUs, Modbus TCP and Modbus RTU framing, without I/O and without std: shared by enbygg's Modbus plugin, simulators and ESP32 firmware"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

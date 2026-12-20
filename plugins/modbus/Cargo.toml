@@ -1,0 +1,24 @@
+[package]
+name = "enbygg-plugin-modbus"
+description = "enbygg plugin: Modbus TCP devices (and RS-485 devices behind a Modbus TCP gateway), described by profiles"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+enbygg-plugin.workspace = true
+enbygg-modbus.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+
+# Like the SDK: the WebAssembly export glue needs `unsafe`, so "deny" rather than "forbid".
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+unwrap_used = "warn"

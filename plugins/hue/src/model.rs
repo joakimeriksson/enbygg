@@ -325,6 +325,8 @@ pub fn light_command(light: &Json, c: &Command) -> Json {
                 m.insert("dynamics".into(), d);
             }
         }
+        // Hue lights have no selects; an empty body changes nothing.
+        Command::SelectOption { .. } => {}
     }
     Json::Object(m)
 }

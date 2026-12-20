@@ -243,6 +243,49 @@ password = "…"
 - **Not yet:** covers, locks, climate and fans (listed in the log: "climate devices are not
   supported yet; skipping Radiator"), and colour (lights are offered with brightness and colour
   temperature).
+
+### Modbus devices (`use = "modbus"`)
+
+Ventilation units, heat pumps, inverters and meters with Modbus. Devices on RS-485 (Modbus RTU)
+are reached through a Modbus TCP gateway: a cheap serial-to-Ethernet adapter or an ESP32.
+
+```toml
+[[plugin]]
+use = "modbus"
+host = "192.168.1.70"            # the device, or the RS-485 gateway
+unit = 1                         # the Modbus address behind the gateway (default 1)
+profile = "systemair-residential"
+name = "Ventilation"
+room = "Pannrum"
+# poll = 10                      # seconds between reads
+# read_only = true               # never write
+```
+
+A **profile** says which registers a device has and what they mean
+(`plugins/modbus/profiles/*.toml`). The first one is for Systemair residential units with the
+older control board (VR, VTC, VTR, VSR; the "Modbus for Residential units" manual): fan level as a
+select (Off, Low, Normal, High, Auto), fan speeds, the five temperatures, heaters, defrosting,
+filter days and alarms. The plugin reads the model register first ("the device says it is a VTC
+700"). Only the fan level is writable, and the profile never writes the register that saves
+settings to the unit's EEPROM.
+
+No profile yet? List registers in the config, with the same fields:
+
+```toml
+[[plugin.register]]
+key = "flow_temperature"
+name = "Flow temperature"
+register = 40008
+type = "i16"          # u16 (default), i16, u32, i32, f32
+scale = 0.1
+unit = "°C"
+device_class = "temperature"
+```
+
+Reads are grouped into as few requests as the device allows and sent one at a time. A unit that
+doesn't answer is logged once ("unit 7 does not answer: the gateway got no answer from that
+unit"), and its entities turn unavailable until it does. Try it without hardware:
+`cargo run -p enbygg-plugin-modbus --example sim_systemair` simulates a VTC 700 on port 5020.
 - Tested against a fake Zigbee2MQTT
   (`cargo run -p enbygg-mqtt-broker --example fake_zigbee2mqtt -- 127.0.0.1:1883 user pass`),
   not yet against real hardware.

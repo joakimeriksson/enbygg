@@ -497,6 +497,8 @@ impl Dirigera {
                 }
                 v
             }
+            // The hub's devices are lights and outlets: it never adds a select.
+            Command::SelectOption { .. } => return,
         };
         self.queues
             .entry(entity.to_string())

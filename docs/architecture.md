@@ -82,6 +82,7 @@ itself used about 200 to 320 MiB in the other projects' tests.
 | `enbygg-plugin-host` | Runs plugins natively or in WebAssembly, does their networking | done |
 | `plugins/p1`, `plugins/dirigera` | Example plugins: P1/HAN meter over TCP, IKEA DIRIGERA hub | done |
 | `plugins/zigbee2mqtt`, `enbygg-mqtt`, `enbygg-mqtt-broker` | Zigbee devices through Zigbee2MQTT's device list, and a built-in MQTT broker | done |
+| `plugins/modbus`, `enbygg-modbus` | Modbus devices described by profiles; the protocol crate also builds for ESP32 | done |
 | `enbygg-recorder` | History: SQLite on a Pi, a ring buffer on tiny boards | planned |
 
 Figures are from the M1 build of December 2026.

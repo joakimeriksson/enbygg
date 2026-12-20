@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use enbygg_core::domains::light::{self, Light, LightFeatures, LightHandle, LightState, TurnOn};
+use enbygg_core::domains::select::{self, Select, SelectHandle};
 use enbygg_core::domains::sensor::{
     self, BinarySensorHandle, SensorHandle, SensorSpec, SensorValue,
 };
@@ -46,6 +47,7 @@ enum Ent {
     Switch(SwitchHandle),
     Binary(BinarySensorHandle),
     Sensor(SensorHandle),
+    Select(SelectHandle),
 }
 
 impl Ent {
@@ -55,6 +57,7 @@ impl Ent {
             Ent::Switch(h) => h.entity(),
             Ent::Binary(h) => h.entity(),
             Ent::Sensor(h) => h.entity(),
+            Ent::Select(h) => h.entity(),
         }
     }
 }
@@ -613,6 +616,14 @@ impl Runner {
                 };
                 sensor::add(&hass, info, spec).map(|h| Some(Ent::Sensor(h)))
             }
+            Kind::Select { options } => {
+                let mut handle = None;
+                select::add(&hass, info, options.clone(), |h| {
+                    handle = Some(h.clone());
+                    Arc::new(proxy())
+                })
+                .map(|_| handle.map(Ent::Select))
+            }
         };
         match made {
             Ok(Some(e)) => {
@@ -639,6 +650,9 @@ impl Runner {
             }
             Ent::Switch(_) => {
                 switch::remove(&self.hass, &id);
+            }
+            Ent::Select(_) => {
+                select::remove(&self.hass, &id);
             }
             Ent::Binary(_) | Ent::Sensor(_) => {}
         }
@@ -685,6 +699,10 @@ impl Runner {
             }
             (Ent::Sensor(h), EntityState::Text { value }) => {
                 h.set(value.map_or(SensorValue::Unknown, SensorValue::Text));
+                true
+            }
+            (Ent::Select(h), EntityState::Text { value }) => {
+                h.update(value.as_deref());
                 true
             }
             _ => false,
@@ -821,6 +839,16 @@ impl Light for PluginEntity {
 
     async fn turn_off(&self, transition: Option<f32>) -> Result<(), ServiceError> {
         self.command(Command::TurnOff { transition }).await
+    }
+}
+
+#[async_trait]
+impl Select for PluginEntity {
+    async fn select_option(&self, option: &str) -> Result<(), ServiceError> {
+        self.command(Command::SelectOption {
+            option: option.to_string(),
+        })
+        .await
     }
 }
 

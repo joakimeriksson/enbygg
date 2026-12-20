@@ -162,6 +162,17 @@ pub fn switch(key: &str, name: &str) -> EntityDesc {
     EntityDesc::new(key, name, Kind::Switch)
 }
 
+/// A select with these options.
+pub fn select(key: &str, name: &str, options: &[&str]) -> EntityDesc {
+    EntityDesc::new(
+        key,
+        name,
+        Kind::Select {
+            options: options.iter().map(|o| o.to_string()).collect(),
+        },
+    )
+}
+
 pub fn light(
     key: &str,
     name: &str,
@@ -197,6 +208,11 @@ pub enum Kind {
         /// Decimals to show.
         precision: Option<u8>,
     },
+    /// One of a fixed list of options (a fan level, a mode). Its state is
+    /// [`EntityState::Text`]; picking an option arrives as [`Command::SelectOption`].
+    Select {
+        options: Vec<String>,
+    },
 }
 
 impl Kind {
@@ -207,6 +223,7 @@ impl Kind {
             Kind::Switch => "switch",
             Kind::BinarySensor { .. } => "binary_sensor",
             Kind::Sensor { .. } => "sensor",
+            Kind::Select { .. } => "select",
         }
     }
 }
@@ -262,4 +279,6 @@ pub enum Command {
         #[serde(default)]
         transition: Option<f32>,
     },
+    /// For selects: one of the entity's options, already checked by the host.
+    SelectOption { option: String },
 }

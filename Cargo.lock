@@ -216,6 +216,7 @@ dependencies = [
  "enbygg-plugin-dirigera",
  "enbygg-plugin-host",
  "enbygg-plugin-hue",
+ "enbygg-plugin-modbus",
  "enbygg-plugin-p1",
  "enbygg-plugin-zigbee2mqtt",
  "enbygg-rules",
@@ -287,6 +288,10 @@ dependencies = [
  "tokio",
  "tracing",
 ]
+
+[[package]]
+name = "enbygg-modbus"
+version = "0.1.0"
 
 [[package]]
 name = "enbygg-mqtt"
@@ -361,6 +366,17 @@ version = "0.1.0"
 dependencies = [
  "enbygg-plugin",
  "serde_json",
+]
+
+[[package]]
+name = "enbygg-plugin-modbus"
+version = "0.1.0"
+dependencies = [
+ "enbygg-modbus",
+ "enbygg-plugin",
+ "serde",
+ "serde_json",
+ "toml",
 ]
 
 [[package]]

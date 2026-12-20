@@ -21,6 +21,8 @@ enbygg-plugin-dirigera = { path = "plugins/dirigera" }
 enbygg-plugin-hue = { path = "plugins/hue" }
 enbygg-history = { path = "crates/enbygg-history" }
 enbygg-plugin-p1 = { path = "plugins/p1" }
+enbygg-modbus = { path = "crates/enbygg-modbus" }
+enbygg-plugin-modbus = { path = "plugins/modbus" }
 enbygg-rules = { path = "crates/enbygg-rules" }
 enbygg-rules-dsl = { path = "crates/enbygg-rules-dsl" }
 

@@ -1,0 +1,250 @@
+# Systemair residential units with the older control board: VR 400/700, VTC 200/300/700,
+# VTR 150/200/300/500, VSR 150/300/500 (the CD panel generation).
+#
+# Source: Systemair, "Modbus for Residential units, User Manual" D24810 (A005, 2014).
+# Not for SAVE units with SAVE Touch or SAVE Connect: those use the SAVE variable list.
+#
+# The unit: Modbus RTU on RS-485 (the RJ45 on the control board), 9600 or 19200 baud,
+# no/even/odd parity, unit address 1–247. Reach it through a Modbus TCP gateway.
+#
+# Safety: everything is read-only except the fan level. Writing the fan level is kept in RAM
+# until register 549 is written, so rules may change it as often as they like; this profile
+# never writes 549 or any setting that goes straight to the unit's EEPROM.
+
+name = "Systemair residential (D24810)"
+manufacturer = "Systemair"
+# The manual numbers registers from 1: register 101 is protocol address 100.
+offset = -1
+max_block = 20
+max_gap = 3
+notes = "Unlisted registers read as 0, so a wrong offset gives quiet nonsense, not errors."
+
+[identify]
+register = 501
+version = [502, 503, 504]
+[identify.values]
+0 = "VR 400"
+1 = "VR 700"
+2 = "VR 700 DK"
+3 = "VR 400 DE"
+4 = "VTC 300"
+5 = "VTC 700"
+12 = "VTR 150 K"
+13 = "VTR 200 B"
+14 = "VSR 300"
+15 = "VSR 500"
+16 = "VSR 150"
+17 = "VTR 300"
+18 = "VTR 500"
+19 = "VSR 300 DE"
+20 = "VTC 200"
+
+# Fans
+
+[[register]]
+key = "fan_level"
+name = "Fan level"
+register = 101
+writable = true
+icon = "mdi:fan"
+values = { 0 = "Off", 1 = "Low", 2 = "Normal", 3 = "High", 4 = "Auto" }
+
+[[register]]
+key = "supply_fan_speed"
+name = "Supply fan speed"
+register = 111
+unit = "rpm"
+icon = "mdi:fan"
+
+[[register]]
+key = "extract_fan_speed"
+name = "Extract fan speed"
+register = 112
+unit = "rpm"
+icon = "mdi:fan"
+
+[[register]]
+key = "supply_fan_output"
+name = "Supply fan output"
+register = 109
+unit = "%"
+diagnostic = true
+
+[[register]]
+key = "extract_fan_output"
+name = "Extract fan output"
+register = 110
+unit = "%"
+diagnostic = true
+
+# Temperatures (tenths of a degree, signed)
+
+[[register]]
+key = "supply_temperature"
+name = "Supply air temperature"
+register = 214
+type = "i16"
+scale = 0.1
+unit = "°C"
+device_class = "temperature"
+precision = 1
+
+[[register]]
+key = "extract_temperature"
+name = "Extract air temperature"
+register = 215
+type = "i16"
+scale = 0.1
+unit = "°C"
+device_class = "temperature"
+precision = 1
+
+[[register]]
+key = "exhaust_temperature"
+name = "Exhaust air temperature"
+register = 216
+type = "i16"
+scale = 0.1
+unit = "°C"
+device_class = "temperature"
+precision = 1
+
+[[register]]
+key = "overheat_temperature"
+name = "Overheat/frost protection temperature"
+register = 217
+type = "i16"
+scale = 0.1
+unit = "°C"
+device_class = "temperature"
+precision = 1
+diagnostic = true
+
+[[register]]
+key = "outdoor_temperature"
+name = "Outdoor air temperature"
+register = 218
+type = "i16"
+scale = 0.1
+unit = "°C"
+device_class = "temperature"
+precision = 1
+
+[[register]]
+key = "temperature_level"
+name = "Temperature level"
+register = 207
+icon = "mdi:thermometer"
+diagnostic = true
+
+# Heater
+
+[[register]]
+key = "preheater_on"
+name = "Preheater"
+register = 751
+bit = 0
+device_class = "heat"
+
+[[register]]
+key = "reheater_on"
+name = "Reheater"
+register = 751
+bit = 1
+device_class = "heat"
+
+# Defrosting (VTC)
+
+[[register]]
+key = "defrost_state"
+name = "Defrosting"
+register = 651
+icon = "mdi:snowflake-melt"
+values = { 0 = "Not defrosting", 1 = "Reduced flow", 2 = "Bypass", 3 = "Stopped", 4 = "Defrost error" }
+
+# Damper
+
+[[register]]
+key = "damper_output"
+name = "Damper output"
+register = 301
+unit = "%"
+diagnostic = true
+
+# Filter
+
+[[register]]
+key = "filter_days"
+name = "Days since filter change"
+register = 602
+unit = "d"
+icon = "mdi:air-filter"
+
+[[register]]
+key = "filter_period"
+name = "Filter change interval"
+register = 601
+unit = "months"
+icon = "mdi:air-filter"
+diagnostic = true
+
+# Week program
+
+[[register]]
+key = "week_program_active"
+name = "Week program"
+register = 401
+bit = 0
+icon = "mdi:calendar-clock"
+diagnostic = true
+
+# Alarms (register 801, one bit each; 802 is the alarm relay)
+
+[[register]]
+key = "alarm"
+name = "Alarm"
+register = 802
+bit = 0
+device_class = "problem"
+
+[[register]]
+key = "filter_alarm"
+name = "Filter alarm"
+register = 801
+bit = 0
+device_class = "problem"
+
+[[register]]
+key = "fan_alarm"
+name = "Fan alarm"
+register = 801
+bit = 1
+device_class = "problem"
+
+[[register]]
+key = "frost_alarm"
+name = "Frost alarm"
+register = 801
+bit = 4
+device_class = "problem"
+
+[[register]]
+key = "heater_alarm"
+name = "Heater controller alarm"
+register = 801
+bit = 5
+device_class = "problem"
+
+[[register]]
+key = "sensor_alarm"
+name = "Temperature sensor alarm"
+register = 801
+bit = 6
+device_class = "problem"
+
+[[register]]
+key = "damper_alarm"
+name = "Damper alarm"
+register = 801
+bit = 8
+device_class = "problem"

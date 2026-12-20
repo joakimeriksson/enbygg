@@ -7,12 +7,13 @@ license.workspace = true
 rust-version.workspace = true
 
 [features]
-default = ["demo", "dirigera", "hue", "zigbee2mqtt", "p1", "wasm"]
+default = ["demo", "dirigera", "hue", "zigbee2mqtt", "p1", "modbus", "wasm"]
 demo = ["dep:enbygg-demo"]
 # Built-in plugins.
 dirigera = ["dep:enbygg-plugin-dirigera"]
 hue = ["dep:enbygg-plugin-hue"]
 p1 = ["dep:enbygg-plugin-p1"]
+modbus = ["dep:enbygg-plugin-modbus"]
 # Zigbee devices through Zigbee2MQTT, and the built-in MQTT broker.
 zigbee2mqtt = ["dep:enbygg-plugin-zigbee2mqtt", "dep:enbygg-mqtt-broker"]
 # Running `.wasm` plugins (wasmi).
@@ -29,6 +30,7 @@ enbygg-plugin-host = { workspace = true, default-features = false }
 enbygg-plugin-dirigera = { workspace = true, optional = true }
 enbygg-plugin-hue = { workspace = true, optional = true }
 enbygg-plugin-p1 = { workspace = true, optional = true }
+enbygg-plugin-modbus = { workspace = true, optional = true }
 enbygg-plugin-zigbee2mqtt = { workspace = true, optional = true }
 enbygg-mqtt-broker = { workspace = true, optional = true }
 serde_json.workspace = true
