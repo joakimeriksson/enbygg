@@ -293,6 +293,19 @@ host = "192.168.1.20"        # the broker the devices publish to
 - **Read-only.** Switches, climate and the rest are listed in the log, and nothing is ever sent to
   the devices.
 
+### The heat pump page
+
+With a heat pump among the sensors, a **Heat pump** page appears in the sidebar: a schematic of
+the ground loop, compressor, heating circuit, house and hot-water tank with every value in place.
+Pipes take the colour of their real temperature, pumps spin and stripes flow while they run, and
+the temperature drops across the ground loop and the radiators are worked out. Below it: what runs
+now and for how long, the last 24 hours with the compressor's running time, and every value.
+Click any value for its graph.
+
+Sensor names differ a lot between makes ("Brine in", NIBE's "BT10", "köldbärare in"), so the
+page's first guess comes from names in English and Swedish. **Choose sensors** corrects it, and
+the choice is saved on the server for everyone.
+
 ### Modbus devices (`use = "modbus"`)
 
 Ventilation units, heat pumps, inverters and meters with Modbus. Devices on RS-485 (Modbus RTU)

@@ -32,6 +32,7 @@ const PANEL_PATHS: &[&str] = &[
     "energy",
     "graphs",
     "plc",
+    "heatpump",
     "notfound",
     "_my_redirect",
 ];
@@ -227,8 +228,8 @@ fn panel_json(
 }
 
 /// `get_panels`: the panels enbygg backs. History adds HA's history and energy panels, and
-/// enbygg's own graphs.
-pub fn panels(history: bool, rules: bool) -> Value {
+/// enbygg's own graphs; a heat pump among the sensors adds its schematic.
+pub fn panels(history: bool, rules: bool, heat_pump: bool) -> Value {
     let mut list = vec![
         panel_json("lovelace", None, None, false, true),
         panel_json("config", Some("mdi:cog"), Some("config"), true, true),
@@ -291,6 +292,18 @@ pub fn panels(history: bool, rules: bool) -> Value {
         plc["config"] = json!({"url": "/enbygg/plc"});
         list.push(plc);
     }
+    if heat_pump {
+        let mut hp = panel_json(
+            "iframe",
+            Some("mdi:heat-pump"),
+            Some("Heat pump"),
+            false,
+            true,
+        );
+        hp["url_path"] = "heatpump".into();
+        hp["config"] = json!({"url": "/enbygg/heatpump"});
+        list.push(hp);
+    }
     let mut m = serde_json::Map::new();
     for p in list {
         if let Some(name) = p["url_path"].as_str() {
@@ -321,12 +334,17 @@ mod tests {
 
     #[test]
     fn panel_list() {
-        let p = panels(true, true);
+        let p = panels(true, true, false);
         assert_eq!(p["plc"]["config"]["url"], "/enbygg/plc");
         assert_eq!(p["plc"]["require_admin"], true);
-        assert!(panels(true, false).get("plc").is_none());
+        assert!(panels(true, false, false).get("plc").is_none());
         assert_eq!(p["graphs"]["config"]["url"], "/enbygg/history");
-        assert!(panels(false, false).get("history").is_none());
+        assert!(panels(false, false, false).get("history").is_none());
+        assert!(p.get("heatpump").is_none());
+        assert_eq!(
+            panels(false, false, true)["heatpump"]["config"]["url"],
+            "/enbygg/heatpump"
+        );
         assert_eq!(p["config"]["require_admin"], true);
         assert_eq!(p["lovelace"]["show_in_sidebar"], true);
     }

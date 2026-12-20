@@ -417,7 +417,11 @@ impl Conn {
             "get_services" => result(id, app.hass.services().describe()),
             "get_panels" => result(
                 id,
-                frontend::panels(app.history.is_some(), app.hass.is_loaded("rules")),
+                frontend::panels(
+                    app.history.is_some(),
+                    app.hass.is_loaded("rules"),
+                    has_heat_pump(app),
+                ),
             ),
             "auth/current_user" => result(id, self.user.to_json()),
 
@@ -718,5 +722,54 @@ mod tests {
             .set(id, "on", Map::new(), false, Context::default())
             .unwrap();
         assert!(entities_event(&rx.recv().await.unwrap(), Some(&only_b)).is_none());
+    }
+}
+
+/// A heat pump to draw: someone chose its sensors on the page, or a sensor reads a ground-loop
+/// temperature (brine, collector, köldbärare; NIBE's BT10/BT11).
+fn has_heat_pump(app: &AppState) -> bool {
+    if !app.data.get(None, Some("enbygg_heatpump")).is_null() {
+        return true;
+    }
+    app.hass
+        .states()
+        .entity_ids(Some("sensor"))
+        .iter()
+        .any(|id| ground_loop(id.object_id()))
+}
+
+fn ground_loop(object_id: &str) -> bool {
+    let words: Vec<&str> = object_id.split('_').collect();
+    let loop_word = words.iter().any(|w| {
+        matches!(
+            *w,
+            "brine" | "collector" | "kollektor" | "koldbarare" | "sole"
+        )
+    });
+    let direction = words.iter().any(|w| {
+        matches!(
+            *w,
+            "in" | "out" | "inlet" | "outlet" | "ut" | "return" | "retur" | "supply"
+        )
+    });
+    (loop_word && direction) || words.iter().any(|w| *w == "bt10" || *w == "bt11")
+}
+
+#[cfg(test)]
+mod heat_pump_tests {
+    #[test]
+    fn ground_loop_sensors_in_several_namings() {
+        for id in [
+            "thermia_brine_in_temperature",
+            "nibe_s1255_bt10_brine_in",
+            "collector_out",
+            "vp_koldbarare_ut",
+            "brine_return_temp",
+        ] {
+            assert!(super::ground_loop(id), "{id}");
+        }
+        for id in ["brine_pump_speed", "outdoor_temperature", "inbox_count"] {
+            assert!(!super::ground_loop(id), "{id}");
+        }
     }
 }

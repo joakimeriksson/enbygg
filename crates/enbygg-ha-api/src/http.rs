@@ -43,6 +43,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/enbygg/history/export.csv", get(history::api_export))
         .route("/enbygg/history", get(history::page))
         .route("/enbygg/plc", get(plc_page))
+        .route("/enbygg/heatpump", get(heatpump_page))
         .route("/auth/providers", get(providers))
         .route("/auth/login_flow", post(login_flow_start))
         .route(
@@ -66,6 +67,19 @@ async fn plc_page() -> Response {
             (header::CACHE_CONTROL, "no-cache"),
         ],
         include_str!("plc.html"),
+    )
+        .into_response()
+}
+
+/// `/enbygg/heatpump`: a live schematic of a heat pump, drawn from its sensors. Signs in with the
+/// HA frontend's tokens and only reads `/api/states`.
+async fn heatpump_page() -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-cache"),
+        ],
+        include_str!("heatpump.html"),
     )
         .into_response()
 }

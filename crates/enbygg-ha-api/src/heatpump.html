@@ -1,0 +1,849 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Heat pump – enbygg</title>
+<link rel="icon" href="/static/icons/favicon-32x32.png">
+<style>
+  :root {
+    --paper: #F5F6F4;
+    --sheet: #FFFFFF;
+    --ink: #24282C;
+    --muted: #686F75;
+    --hair: #D7DBD6;
+    --rust: #B7410E;
+    --fault: #B3261E;
+    --fault-soft: rgba(179, 38, 30, 0.09);
+    --gas: #8A9197;
+    --ground: #E8E1D6;
+    --ground-line: #D5CBBB;
+    --cabinet: #F7F8F6;
+    --cabinet-line: #9AA1A6;
+    --chip: #FFFFFF;
+    --idle: #C9CEC8;
+    --pump: #E0A526;
+    color-scheme: light dark;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --paper: #1D2125;
+      --sheet: #23282D;
+      --ink: #E6E8E6;
+      --muted: #9AA1A6;
+      --hair: #343A40;
+      --rust: #D9622C;
+      --fault: #F07A6E;
+      --fault-soft: rgba(240, 122, 110, 0.12);
+      --gas: #7B848B;
+      --ground: #2B2925;
+      --ground-line: #3B3832;
+      --cabinet: #282D32;
+      --cabinet-line: #5A6268;
+      --chip: #23282D;
+      --idle: #474E54;
+      --pump: #E8B441;
+    }
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body {
+    margin: 0; background: var(--paper); color: var(--ink);
+    font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    font-variant-numeric: tabular-nums;
+  }
+  button { font: inherit; color: inherit; }
+  :focus-visible { outline: 2px solid var(--rust); outline-offset: 2px; }
+  main { max-width: 1240px; margin: 0 auto; padding: 26px 24px 48px; }
+  header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 18px; margin-bottom: 14px; }
+  h1 { font-size: 34px; line-height: 1; letter-spacing: -0.03em; margin: 0; }
+  .sub { color: var(--muted); margin: 0; }
+  .choose { margin-left: auto; border: 1px solid var(--hair); background: var(--sheet); border-radius: 8px; padding: 6px 12px; cursor: pointer; font-weight: 600; }
+  .empty .choose { margin-left: 4px; }
+  .choose:hover { border-color: var(--rust); }
+  dialog { border: 1px solid var(--hair); border-radius: 14px; background: var(--sheet); color: var(--ink); padding: 22px 24px; width: min(720px, 94vw); }
+  dialog::backdrop { background: rgba(20, 24, 28, .45); }
+  dialog .note { color: var(--muted); margin: 0 0 14px; }
+  dialog .rows { display: grid; gap: 8px; max-height: 60vh; overflow: auto; padding-right: 4px; }
+  dialog .row { display: grid; grid-template-columns: 220px 1fr; align-items: center; gap: 12px; }
+  dialog .row span { font-weight: 600; font-size: 14px; }
+  dialog select { font: inherit; font-size: 14px; padding: 5px 8px; border: 1px solid var(--hair); border-radius: 6px; background: var(--paper); min-width: 0; }
+  dialog .actions { display: grid; grid-template-columns: auto 1fr auto auto; gap: 10px; margin-top: 18px; }
+  dialog button { border-radius: 8px; padding: 7px 14px; font-weight: 600; cursor: pointer; border: 1px solid var(--hair); background: var(--sheet); }
+  dialog button.primary { background: var(--rust); border-color: var(--rust); color: #fff; }
+  dialog button:disabled { opacity: .5; cursor: default; }
+  @media (max-width: 600px) { dialog .row { grid-template-columns: 1fr; gap: 2px; } }
+  .alarm {
+    background: var(--fault-soft); color: var(--fault); border: 1px solid currentColor;
+    border-radius: 8px; padding: 10px 14px; margin: 0 0 14px; font-weight: 600;
+  }
+
+  /* The schematic. Values are HTML on top of the drawing so they stay sharp, clickable and
+     readable by screen readers; their size follows the drawing's width. */
+  .board {
+    position: relative; container-type: inline-size; aspect-ratio: 1100 / 620;
+    background: var(--sheet); border: 1px solid var(--hair); border-radius: 14px; overflow: hidden;
+  }
+  .board svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .pipe { fill: none; stroke-width: 10; stroke-linecap: round; stroke-linejoin: round; transition: stroke .8s; }
+  .pipe.thin { stroke-width: 5; }
+  .gas { fill: none; stroke: var(--gas); stroke-width: 4; stroke-dasharray: 9 7; stroke-linecap: round; }
+  .flow { fill: none; stroke: rgba(255,255,255,.7); stroke-width: 3; stroke-linecap: round;
+          stroke-dasharray: 2 20; animation: flow 1.4s linear infinite; }
+  .gasflow { animation: flow 1s linear infinite; }
+  @keyframes flow { to { stroke-dashoffset: -22; } }
+  .spin { animation: spin 1.2s linear infinite; transform-box: fill-box; transform-origin: center; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .flow, .gasflow, .spin { animation: none; } }
+  .cabinet { fill: var(--cabinet); stroke: var(--cabinet-line); stroke-width: 3; }
+  .ground { fill: var(--ground); }
+  .ground-line { stroke: var(--ground-line); stroke-width: 1.5; }
+  .house { fill: none; stroke: var(--cabinet-line); stroke-width: 3; stroke-linejoin: round; }
+  .hx { stroke-width: 3; transition: fill .8s, stroke .8s; }
+  .rotor-ring { fill: var(--chip); stroke: var(--idle); stroke-width: 3; }
+  .rotor-ring.on { stroke: var(--pump); }
+  .rotor { color: var(--idle); }
+  .rotor.on { color: var(--pump); }
+  .blades { fill: currentColor; }
+  .comp-ring { fill: var(--chip); stroke: var(--cabinet-line); stroke-width: 3; transition: stroke .5s; }
+  .comp-ring.on { stroke: var(--rust); }
+  .heater { fill: none; stroke: var(--idle); stroke-width: 3; stroke-linejoin: round; }
+  .heater.on { stroke: var(--rust); filter: drop-shadow(0 0 4px var(--rust)); }
+  .caption { fill: var(--muted); font: 600 15px system-ui, sans-serif; }
+  .title { fill: var(--muted); font: 700 24px system-ui, sans-serif; letter-spacing: -0.01em; }
+  .arrow { transition: fill .8s; }
+
+  .val {
+    position: absolute; transform: translate(-50%, -50%);
+    border: 2px solid var(--hair); background: var(--chip); border-radius: 9px;
+    padding: 0.3cqw 0.85cqw 0.4cqw; text-align: left; cursor: pointer; line-height: 1.12;
+    transition: border-color .8s;
+  }
+  .val:hover { box-shadow: 0 0 0 3px color-mix(in srgb, var(--c, var(--rust)) 25%, transparent); }
+  .val b { display: block; font-size: max(14px, 1.9cqw); font-weight: 700; letter-spacing: -0.02em; white-space: nowrap; color: var(--t, var(--ink)); }
+  .val b small { font-size: .62em; font-weight: 600; margin-left: .12em; letter-spacing: 0; opacity: .8; }
+  .val span { display: block; font-size: max(10px, 0.95cqw); color: var(--muted); white-space: nowrap; }
+  .val.big b { font-size: max(19px, 2.9cqw); }
+  .val.na b { color: var(--muted); }
+  .val.quiet { border-style: dashed; }
+  .val.quiet b { font-size: max(12px, 1.35cqw); color: var(--muted); }
+  .val.delta { border: 0; background: transparent; padding: 0; cursor: default; text-align: center; }
+  .val.delta b { font-size: max(12px, 1.3cqw); color: var(--muted); font-weight: 650; }
+  .val.delta:hover { box-shadow: none; }
+  .val.state b { font-size: max(12px, 1.3cqw); }
+  .val.state.on { border-color: var(--rust); }
+  .val.state.on b { color: var(--rust); }
+
+  .legend { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; margin: 10px 2px 28px; color: var(--muted); font-size: 13px; }
+  .scale { display: inline-block; width: 150px; height: 8px; border-radius: 4px; vertical-align: middle; margin: 0 6px; }
+
+  h2 { font-size: 19px; margin: 0 0 10px; letter-spacing: -0.01em; }
+  section.block { margin-bottom: 30px; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 10px; }
+  .tile {
+    display: grid; grid-template-columns: 26px 1fr; align-items: center; gap: 2px 12px;
+    border: 1px solid var(--hair); background: var(--sheet); border-radius: 10px; padding: 12px 14px;
+    cursor: pointer; text-align: left;
+  }
+  .tile:hover { border-color: var(--rust); }
+  .tile .ic { grid-row: span 2; width: 18px; height: 18px; border-radius: 3px; background: var(--idle); justify-self: center; }
+  .tile.on .ic { background: var(--pump); clip-path: polygon(10% 0, 100% 50%, 10% 100%); border-radius: 0; }
+  .tile.fault.on .ic { background: var(--fault); clip-path: none; border-radius: 50%; }
+  .tile.num .ic { background: none; }
+  .tile b { font-weight: 650; }
+  .tile span { color: var(--muted); font-size: 13px; }
+  .tile.on span { color: var(--ink); }
+  .tile.num b.v { font-size: 22px; letter-spacing: -0.02em; }
+
+  .chart { background: var(--sheet); border: 1px solid var(--hair); border-radius: 12px; padding: 14px 14px 8px; }
+  .chart svg { width: 100%; height: auto; display: block; }
+  .chart .axis { stroke: var(--hair); stroke-width: 1; }
+  .chart .tick { fill: var(--muted); font: 12px system-ui, sans-serif; }
+  .chart .band-lbl { fill: var(--muted); font: 600 12px system-ui, sans-serif; }
+  .chart .line { fill: none; stroke-width: 2.2; stroke-linejoin: round; }
+  .keys { display: flex; flex-wrap: wrap; gap: 4px 18px; font-size: 13px; color: var(--muted); margin: 6px 4px 2px; }
+  .keys i { display: inline-block; width: 16px; height: 4px; border-radius: 2px; vertical-align: middle; margin-right: 6px; }
+  .chart .none { color: var(--muted); padding: 30px; text-align: center; }
+
+  details { margin-top: 6px; }
+  summary { cursor: pointer; color: var(--muted); font-weight: 600; margin-bottom: 8px; }
+  table { width: 100%; border-collapse: collapse; background: var(--sheet); border: 1px solid var(--hair); border-radius: 10px; overflow: hidden; }
+  td { padding: 7px 14px; border-top: 1px solid var(--hair); }
+  tr:first-child td { border-top: 0; }
+  td:last-child { text-align: right; font-weight: 600; white-space: nowrap; }
+  tr { cursor: pointer; }
+  tr:hover td { background: var(--paper); }
+  .empty { background: var(--sheet); border: 1px solid var(--hair); border-radius: 12px; padding: 28px; max-width: 640px; }
+  .empty p { margin: 0 0 8px; }
+  .empty code { background: var(--paper); padding: 1px 5px; border-radius: 4px; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Heat pump</h1>
+    <p class="sub" id="sub">Loading…</p>
+    <button class="choose" id="choose">Choose sensors</button>
+  </header>
+  <p class="alarm" id="alarm" hidden>Alarm: the heat pump reports a problem. Check its display.</p>
+
+  <div class="empty" id="empty" hidden>
+    <p><b>No heat pump found.</b></p>
+    <p>This page draws any heat pump whose sensors include the brine (ground loop) temperatures,
+      such as a Thermia read through ThermIQ (<code>use = "mqtt"</code>) or a NIBE over Modbus.
+      Add its plugin in <code>enbygg.toml</code> and the page fills in by itself.</p>
+    <p>Or pick the sensors yourself: <button class="choose" id="choose2">Choose sensors</button></p>
+  </div>
+
+  <dialog id="setup">
+    <h2>Choose the heat pump's sensors</h2>
+    <p class="note" id="setup-note"></p>
+    <div class="rows" id="setup-rows"></div>
+    <div class="actions">
+      <button id="setup-reset" class="plain">Guess again</button>
+      <span></span>
+      <button id="setup-cancel" class="plain">Cancel</button>
+      <button id="setup-save" class="primary">Save for everyone</button>
+    </div>
+  </dialog>
+
+  <div id="view" hidden>
+    <div class="board">
+      <svg viewBox="0 0 1100 620" aria-hidden="true">
+        <defs>
+          <pattern id="soil" width="16" height="16" patternUnits="userSpaceOnUse" patternTransform="rotate(40)">
+            <line x1="0" y1="0" x2="0" y2="16" class="ground-line"/>
+          </pattern>
+          <g id="blades">
+            <circle r="15" fill="none"/>
+            <path d="M 0 -3 C 4 -14 14 -12 13 -4 Z"/>
+            <path d="M 0 -3 C 4 -14 14 -12 13 -4 Z" transform="rotate(120)"/>
+            <path d="M 0 -3 C 4 -14 14 -12 13 -4 Z" transform="rotate(240)"/>
+          </g>
+        </defs>
+
+        <!-- Ground -->
+        <rect class="ground" x="0" y="500" width="1100" height="120"/>
+        <rect x="0" y="500" width="1100" height="120" fill="url(#soil)" opacity=".7"/>
+        <text class="caption" x="320" y="572">Ground loop (borehole)</text>
+
+        <!-- Brine: down into the ground (out), through the borehole, back up (in) -->
+        <path id="p-brine-out" class="pipe" d="M 432 440 L 260 440 L 260 590 L 237 545 L 213 590 L 190 545 L 167 590 L 143 545 L 120 590"/>
+        <path id="p-brine-in" class="pipe" d="M 120 590 L 120 250 L 432 250"/>
+        <path id="f-brine-out" class="flow" d="M 432 440 L 260 440 L 260 590 L 237 545 L 213 590 L 190 545 L 167 590 L 143 545 L 120 590"/>
+        <path id="f-brine-in" class="flow" d="M 120 590 L 120 250 L 432 250"/>
+        <path id="a-brine-in" class="arrow" d="M 392 236 L 420 250 L 392 264 Z"/>
+        <path id="a-brine-out" class="arrow" d="M 246 478 L 260 506 L 274 478 Z"/>
+        <!-- Brine pump -->
+        <g id="r-brine" class="rotor" transform="translate(120 360)"><circle class="rotor-ring" r="19"/><g class="blades"><use href="#blades"/></g></g>
+
+        <!-- The heat pump -->
+        <rect class="cabinet" x="400" y="165" width="400" height="315" rx="16"/>
+        <text class="title" id="cab-name" x="424" y="203">Heat pump</text>
+        <!-- Refrigerant: suction, hot gas, liquid back through the expansion valve -->
+        <path class="gas" d="M 466 300 L 572 300 L 572 352"/>
+        <path id="p-hotgas" class="pipe thin" d="M 611 392 C 645 392 640 330 668 330" stroke-dasharray="9 7" stroke-linecap="butt"/>
+        <path id="f-hotgas" class="gas gasflow" d="M 611 392 C 645 392 640 330 668 330" stroke="rgba(255,255,255,.5)" stroke-dasharray="3 13"/>
+        <path class="gas" d="M 668 440 L 466 440"/>
+        <path d="M 553 432 L 568 440 L 553 448 Z M 583 432 L 568 440 L 583 448 Z" fill="var(--gas)"/>
+        <path d="M 492 432 L 478 440 L 492 448 Z" fill="var(--gas)"/>
+        <!-- Evaporator and condenser -->
+        <rect id="hx-evap" class="hx" x="432" y="232" width="34" height="226" rx="10"/>
+        <rect id="hx-cond" class="hx" x="668" y="300" width="34" height="158" rx="10"/>
+        <text class="caption" x="449" y="476" text-anchor="middle">evaporator</text>
+        <text class="caption" x="685" y="476" text-anchor="middle">condenser</text>
+        <!-- Compressor -->
+        <circle id="comp-ring" class="comp-ring" cx="572" cy="392" r="40"/>
+        <g id="comp-rotor" transform="translate(572 392)">
+          <g id="comp-spin">
+            <circle r="22" fill="none" stroke="var(--gas)" stroke-width="3" stroke-dasharray="10 6"/>
+            <circle r="7" fill="var(--gas)"/>
+          </g>
+        </g>
+        <text class="caption" x="572" y="352" text-anchor="middle" dy="-8">compressor</text>
+        <!-- Hot water tank, fed from the condenser while it makes hot water -->
+        <rect id="tank" class="hx" x="712" y="186" width="72" height="116" rx="34"/>
+        <path id="p-dhw" class="pipe thin" d="M 685 300 L 685 318 L 748 318 L 748 302"/>
+        <path id="f-dhw" class="flow" d="M 685 300 L 685 318 L 748 318 L 748 302"/>
+
+        <!-- Heating: supply out to the radiator, return back to the condenser -->
+        <path id="p-supply" class="pipe" d="M 702 362 L 830 362 L 830 232 L 1042 232"/>
+        <path id="f-supply" class="flow" d="M 702 362 L 830 362 L 830 232 L 1042 232"/>
+        <path id="p-return" class="pipe" d="M 1042 430 L 1042 452 L 702 452"/>
+        <path id="f-return" class="flow" d="M 1042 430 L 1042 452 L 702 452"/>
+        <path id="a-supply" class="arrow" d="M 1000 218 L 1028 232 L 1000 246 Z"/>
+        <path id="a-return" class="arrow" d="M 742 438 L 714 452 L 742 466 Z"/>
+        <!-- Auxiliary heater on the supply -->
+        <rect x="712" y="344" width="78" height="36" rx="7" fill="var(--chip)" stroke="var(--cabinet-line)" stroke-width="2"/>
+        <path id="aux-coil" class="heater" d="M 719 362 L 726 352 L 734 372 L 742 352 L 750 372 L 758 352 L 766 372 L 774 352 L 783 362"/>
+        <!-- Flow pump -->
+        <g id="r-flow" class="rotor" transform="translate(830 300)"><circle class="rotor-ring" r="19"/><g class="blades"><use href="#blades"/></g></g>
+
+        <!-- The house -->
+        <path class="house" d="M 880 496 L 880 125 L 980 62 L 1080 125 L 1080 496"/>
+        <text class="caption" x="980" y="116" text-anchor="middle">House</text>
+        <rect id="radiator" class="hx" x="1030" y="222" width="26" height="214" rx="9"/>
+      </svg>
+      <div id="labels"></div>
+    </div>
+    <div class="legend">
+      <span>Pipes take the colour of their temperature:</span>
+      <span>-10 °C<i class="scale" id="scale"></i>80 °C</span>
+      <span>Moving stripes and spinning pumps: running now. Click a value for its graph.</span>
+    </div>
+
+    <section class="block">
+      <h2>Now</h2>
+      <div class="tiles" id="now"></div>
+    </section>
+
+    <section class="block">
+      <h2>Last 24 hours</h2>
+      <div class="chart" id="chart"><div class="none">Loading…</div></div>
+    </section>
+
+    <section class="block" id="runblock">
+      <h2>Running time</h2>
+      <div class="tiles" id="runtimes"></div>
+    </section>
+
+    <details>
+      <summary>All values</summary>
+      <table><tbody id="all"></tbody></table>
+    </details>
+  </div>
+</main>
+<script>
+"use strict";
+// Where each value sits on the drawing (x, y in the drawing's 1100 × 620 units).
+const SPOTS = [
+  { role: "outdoor", x: 150, y: 70, label: "Outdoor", temp: true },
+  { role: "brineIn", x: 270, y: 212, label: "Brine in", temp: true },
+  { role: "brineOut", x: 345, y: 476, label: "Brine out", temp: true },
+  { role: "brinePumpSpeed", x: 190, y: 360, label: "Brine pump" },
+  { role: "groundDelta", x: 330, y: 345, delta: true },
+  { role: "discharge", x: 588, y: 262, label: "Hot gas", temp: true },
+  { role: "hotWater", x: 748, y: 244, label: "Hot water", temp: true, big: true },
+  { role: "aux", x: 751, y: 412, label: "Aux heater", state: true },
+  { role: "flowPumpSpeed", x: 830, y: 182, label: "Flow pump" },
+  { role: "supply", x: 955, y: 192, label: "Supply", temp: true },
+  { role: "supplyTarget", x: 955, y: 272, label: "Supply target", quiet: true },
+  { role: "indoor", x: 955, y: 340, label: "Indoor", big: true, temp: true, room: true },
+  { role: "indoorTarget", x: 955, y: 400, label: "Indoor target", quiet: true },
+  { role: "houseDelta", x: 955, y: 478, delta: true },
+  { role: "ret", x: 800, y: 480, label: "Return", temp: true },
+];
+// Every role on the page: what kind of entity it takes, and how a sensor's name or id might
+// say it. Names vary a lot between makes (NIBE "BT10 Brine in", "collector in", Swedish
+// "köldbärare in"), so this is only a first guess: "Choose sensors" fixes anything it gets wrong,
+// and that choice is saved on the server for everyone.
+const B = "brine|collector|kollektor|koldbarare|koldbararvatska|sole|ground loop|kb";
+const ROLES = [
+  { role: "brineIn", label: "Brine in (from the ground)", kind: "temp", re: new RegExp(`\\b(${B})\\b.*\\b(in|inlet|ingang|return|retur|eintritt)\\b|\\bbt10\\b`) },
+  { role: "brineOut", label: "Brine out (to the ground)", kind: "temp", re: new RegExp(`\\b(${B})\\b.*\\b(out|outlet|ut|utgang|supply|austritt)\\b|\\bbt11\\b`) },
+  { role: "outdoor", label: "Outdoor", kind: "temp", re: /\b(outdoor|outside|utomhus|ute|aussen|bt1)\b/, anywhere: true },
+  { role: "indoorTarget", label: "Indoor target", kind: "temp", re: /\b(indoor|room|inomhus|rum|innen)\b.*\b(target|setpoint|set point|bor|borvarde|soll)\b/, anywhere: true },
+  { role: "indoor", label: "Indoor", kind: "temp", re: /\b(indoor|room|inomhus|rumstemperatur|rum|innen|bt50)\b/, anywhere: true },
+  { role: "supplyTarget", label: "Supply target", kind: "temp", re: /\b(supply|flow line|framledning|vorlauf|heating medium)\b.*\b(target|setpoint|set point|calculated|beraknad|bor|soll)\b/, not: new RegExp(`\\b(${B})\\b`) },
+  { role: "supply", label: "Supply (to the house)", kind: "temp", re: /\b(supply|flow line|framledning|framledningstemperatur|vorlauf|bt2|bt25)\b|\bheating medium (flow|supply)\b/, not: new RegExp(`\\b(${B})\\b`) },
+  { role: "ret", label: "Return (from the house)", kind: "temp", re: /\b(return|return line|returledning|retur|rucklauf|bt3)\b/, not: new RegExp(`\\b(${B})\\b`) },
+  { role: "hotWater", label: "Hot water", kind: "temp", re: /\b(hot water|varmvatten|dhw|tap water|warmwasser|bt7|bt6)\b/ },
+  { role: "discharge", label: "Hot gas (compressor out)", kind: "temp", re: /\b(hot gas|hetgas|discharge|pressure pipe|tryckror|bt14)\b/ },
+  { role: "current", label: "Electrical current", kind: "number", re: /\b(current|strom|strom)\b/ },
+  { role: "integral", label: "Integral (degree minutes)", kind: "number", re: /\b(integral|degree minutes|gradminuter)\b/ },
+  { role: "brinePumpSpeed", label: "Brine pump speed", kind: "number", re: new RegExp(`\\b(${B}|gp2)\\b.*\\bpump\\b.*\\b(speed|varvtal|hastighet)\\b`) },
+  { role: "flowPumpSpeed", label: "Flow pump speed", kind: "number", re: /\b(flow|flow line|circulation|cirkulation|heating medium|gp1)\b.*\bpump\b.*\b(speed|varvtal|hastighet)\b/ },
+  { role: "compressor", label: "Compressor running", kind: "binary", re: /\b(compressor|kompressor|verdichter)\b/ },
+  { role: "hotWaterProd", label: "Making hot water", kind: "binary", re: /\b(hot water|varmvatten|dhw|warmwasser)\b/ },
+  { role: "aux3", label: "Auxiliary heater, first step", kind: "binary", re: /\b(aux|auxiliary|tillsats|elpatron|immersion|zuheizer)\b.*\b3\b/ },
+  { role: "aux6", label: "Auxiliary heater, second step", kind: "binary", re: /\b(aux|auxiliary|tillsats|elpatron|immersion|zuheizer)\b.*\b6\b/ },
+  { role: "brinePump", label: "Brine pump running", kind: "binary", re: new RegExp(`\\b(${B})\\b.*\\bpump\\b`) },
+  { role: "flowPump", label: "Flow pump running", kind: "binary", re: /\b(flow|flow line|circulation|cirkulation|heating medium)\b.*\bpump\b/ },
+  { role: "alarm", label: "Alarm", kind: "binary", re: /\b(alarm|larm|fault|problem)\b/ },
+];
+/** Lowercase, accents off, separators as spaces: "Köldbärare_in (BT10)" → "koldbarare in bt10". */
+const norm = (t) => (t || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[_\-.()/,:]+/g, " ");
+function fits(id, kind) {
+  const s = states[id], a = s.attributes;
+  const unit = a.unit_of_measurement || "";
+  if (kind === "binary") return id.startsWith("binary_sensor.");
+  if (!id.startsWith("sensor.")) return false;
+  if (kind === "temp") return a.device_class === "temperature" || /°[CF]$/.test(unit);
+  return !/runtime|time|hours/.test(id);
+}
+const NOW_TILES = ["compressor", "hotWaterProd", "aux3", "aux6", "flowPump", "brinePump", "alarm", "current", "integral"];
+
+// Temperature → colour, cold blue through teal and amber to hot red.
+const STOPS = [[-10, [43, 92, 158]], [0, [63, 143, 196]], [10, [62, 160, 150]], [25, [217, 164, 65]], [40, [222, 108, 46]], [60, [194, 59, 34]], [85, [130, 28, 45]]];
+function tcolor(t) {
+  if (t === null || isNaN(t)) return null;
+  if (t <= STOPS[0][0]) return rgb(STOPS[0][1]);
+  for (let i = 1; i < STOPS.length; i++) {
+    const [t1, c1] = STOPS[i];
+    if (t <= t1) {
+      const [t0, c0] = STOPS[i - 1];
+      const k = (t - t0) / (t1 - t0);
+      return rgb(c0.map((v, j) => v + (c1[j] - v) * k));
+    }
+  }
+  return rgb(STOPS[STOPS.length - 1][1]);
+}
+const rgb = (c) => `rgb(${c.map(Math.round).join(",")})`;
+const dark = matchMedia("(prefers-color-scheme: dark)");
+/** A lighter fill for the heat exchangers and tank. */
+const tint = (c) => c ? `color-mix(in srgb, ${c} ${dark.matches ? 35 : 28}%, var(--chip))` : "var(--chip)";
+/** Text in a temperature colour, dark enough to read on white (light enough on dark). */
+const textColor = (c) => c ? `color-mix(in srgb, ${c} 78%, ${dark.matches ? "white" : "black"})` : "";
+
+let states = {};
+let roles = {};
+/** The saved choice: role → entity id, or null to guess. */
+let saved = null;
+let admin = false;
+/** The heat pump's own id prefix ("thermia_"), to group its other values. */
+let group = "";
+const SETTINGS_KEY = "enbygg_heatpump";
+
+async function token() {
+  let t;
+  try { t = JSON.parse(localStorage.getItem("hassTokens") || "null"); } catch { t = null; }
+  if (!t) return null;
+  if (t.expires && Date.now() > t.expires - 60e3 && t.refresh_token) {
+    const body = new URLSearchParams({ grant_type: "refresh_token", refresh_token: t.refresh_token, client_id: t.clientId || location.origin + "/" });
+    const r = await fetch("/auth/token", { method: "POST", body });
+    if (r.ok) {
+      const n = await r.json();
+      t.access_token = n.access_token;
+      t.expires = Date.now() + n.expires_in * 1000;
+      localStorage.setItem("hassTokens", JSON.stringify(t));
+    }
+  }
+  return t.access_token;
+}
+
+/** Guess each role from names, keeping to one device where possible. */
+function guess() {
+  const ids = Object.keys(states).sort();
+  const text = Object.fromEntries(ids.map((id) => [id, norm(id.split(".")[1]) + " " + norm(states[id].attributes.friendly_name)]));
+  const pick = (r, among, used) => among.find((id) => !used.has(id) && fits(id, r.kind) && r.re.test(text[id]) && !(r.not && r.not.test(text[id])) && !/runtime|operating time|drifttid/.test(text[id]));
+  // The brine sensors say which device is the heat pump.
+  const used = new Set();
+  const bIn = pick(ROLES[0], ids, used), bOut = pick(ROLES[1], ids, used);
+  // The device's own prefix is what comes before the ground-loop word: "thermia_" in
+  // "thermia_brine_in_temperature", "nibe_s1255_" in "nibe_s1255_bt10_brine_in".
+  let g = "";
+  const first = bIn || bOut;
+  if (first) {
+    const words = first.split(".")[1].split("_");
+    const at = words.findIndex((w) => new RegExp(`^(${B}|bt10|bt11)$`).test(w));
+    g = at > 0 ? words.slice(0, at).join("_") + "_" : "";
+  }
+  const mine = g ? ids.filter((id) => id.split(".")[1].startsWith(g)) : ids;
+  const out = {};
+  for (const r of ROLES) {
+    const id = pick(r, mine, used) || (r.anywhere || !g ? pick(r, ids, used) : undefined);
+    if (id) { out[r.role] = id; used.add(id); }
+  }
+  return out;
+}
+function commonPrefix(names) {
+  let p = names[0] || "";
+  for (const n of names) while (!n.startsWith(p)) p = p.slice(0, -1);
+  const cut = p.lastIndexOf("_");
+  return cut >= 2 ? p.slice(0, cut + 1) : "";
+}
+function assign() {
+  roles = {};
+  const chosen = saved && saved.roles ? saved.roles : guess();
+  for (const [role, id] of Object.entries(chosen)) if (id && states[id]) roles[role] = id;
+  const own = Object.entries(roles).filter(([r]) => !["outdoor", "indoor", "indoorTarget"].includes(r)).map(([, id]) => id.split(".")[1]);
+  group = own.length > 1 ? commonPrefix(own) : "";
+}
+
+// A small WebSocket client for the saved choice (HA's `frontend/*_system_data`).
+let sock = null, sockId = 0;
+const waiting = new Map();
+async function ws(msg) {
+  if (!sock || sock.readyState > 1) {
+    const tk = await token();
+    sock = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/api/websocket");
+    await new Promise((ok, fail) => {
+      sock.onmessage = (e) => {
+        const m = JSON.parse(e.data);
+        if (m.type === "auth_required") sock.send(JSON.stringify({ type: "auth", access_token: tk }));
+        else if (m.type === "auth_ok") ok();
+        else if (m.type === "auth_invalid") fail(new Error("sign in again"));
+        else if (m.id && waiting.has(m.id)) { waiting.get(m.id)(m); waiting.delete(m.id); }
+      };
+      sock.onerror = () => fail(new Error("no connection"));
+    });
+  }
+  const id = ++sockId;
+  return new Promise((ok, fail) => {
+    waiting.set(id, (m) => m.success ? ok(m.result) : fail(new Error(m.error ? m.error.message : "failed")));
+    sock.send(JSON.stringify({ ...msg, id }));
+  });
+}
+async function loadSettings() {
+  try {
+    const r = await ws({ type: "frontend/get_system_data", key: SETTINGS_KEY });
+    saved = r && r.value ? r.value : null;
+    const me = await ws({ type: "auth/current_user" });
+    admin = !!(me && me.is_admin);
+  } catch { saved = null; }
+}
+
+const bad = (s) => !s || s.state === "unavailable" || s.state === "unknown";
+const num = (role) => {
+  const s = roles[role] && states[roles[role]];
+  if (bad(s) || isNaN(Number(s.state))) return null;
+  return Number(s.state);
+};
+const on = (role) => !!(roles[role] && states[roles[role]] && states[roles[role]].state === "on");
+const known = (role) => !!(roles[role] && !bad(states[roles[role]]));
+function fmtNum(n, unit) {
+  const digits = Math.abs(n) < 100 && !Number.isInteger(n) ? 1 : 0;
+  return n.toLocaleString("sv-SE", { maximumFractionDigits: digits, minimumFractionDigits: digits }).replace("−", "-") + (unit ? " " + unit : "");
+}
+function fmt(s) {
+  if (bad(s)) return { text: "—", unit: "", na: true };
+  if (isNaN(Number(s.state))) return { text: s.state, unit: "", na: false };
+  const n = Number(s.state);
+  const digits = Math.abs(n) < 100 && !Number.isInteger(n) ? 1 : 0;
+  return { text: n.toLocaleString("sv-SE", { maximumFractionDigits: digits, minimumFractionDigits: digits }).replace("−", "-"), unit: s.attributes.unit_of_measurement || "", na: false };
+}
+function deviceName() {
+  const any = roles.brineIn || roles.supply || Object.values(roles)[0];
+  const n = any && states[any] ? states[any].attributes.friendly_name || "" : "";
+  const word = n.split(" ")[0];
+  return word && group && word.toLowerCase() === group.replace(/_$/, "").split("_")[0] ? word : "";
+}
+const nameOf = (id) => {
+  const n = (states[id] && states[id].attributes.friendly_name) || id;
+  const dev = deviceName();
+  return dev && n.startsWith(dev + " ") ? n.slice(dev.length + 1) : n;
+};
+const graph = (id) => { if (id) location.href = "/enbygg/history#e=" + encodeURIComponent(id) + "&span=86400000"; };
+function since(s) {
+  const t = Date.parse(s.last_changed || "");
+  if (!t) return "";
+  const m = Math.max(0, Math.round((Date.now() - t) / 60000));
+  if (m < 1) return "just now";
+  if (m < 60) return `${m} min`;
+  const h = Math.floor(m / 60);
+  return h < 48 ? `${h} h ${m % 60} min` : `${Math.round(h / 24)} days`;
+}
+
+function chip(spot) {
+  const b = document.createElement("button");
+  let id = roles[spot.role], text = "", unit = "", na = false, cls = "val";
+  if (spot.delta) {
+    const [a, z, what] = spot.role === "groundDelta"
+      ? [num("brineIn"), num("brineOut"), "taken from the ground"]
+      : [num("supply"), num("ret"), "given to the house"];
+    if (a === null || z === null) return null;
+    text = `ΔT ${fmtNum(a - z)} °C`;
+    cls += " delta";
+    b.tabIndex = -1;
+    b.title = `The temperature drop: heat ${what}`;
+    const v = document.createElement("b"); v.textContent = text;
+    const l = document.createElement("span"); l.textContent = what;
+    b.append(v, l);
+  } else {
+    if (spot.role === "aux") {
+      const a3 = on("aux3"), a6 = on("aux6");
+      if (!known("aux3") && !known("aux6")) return null;
+      id = roles.aux6 || roles.aux3;
+      text = a3 && a6 ? "9 kW" : a6 ? "6 kW" : a3 ? "3 kW" : "Off";
+      cls += " state" + (a3 || a6 ? " on" : "");
+    } else {
+      if (!id) return null;
+      ({ text, unit, na } = fmt(states[id]));
+    }
+    if (spot.temp && !na) {
+      // A room's colour scale is narrower: 20 °C indoors is comfortable, not "warm pipe".
+      const t = Number(states[id].state);
+      const c = tcolor(spot.room ? 25 + (t - 21) * 4 : t);
+      b.style.setProperty("--c", c);
+      b.style.setProperty("--t", textColor(c));
+      b.style.borderColor = c;
+    }
+    if (spot.big) cls += " big";
+    if (spot.quiet) cls += " quiet";
+    if (na) cls += " na";
+    b.title = nameOf(id) + (na ? " (unavailable)" : "") + ": open its graph";
+    const v = document.createElement("b");
+    v.textContent = text;
+    if (unit) { const u = document.createElement("small"); u.textContent = unit; v.append(u); }
+    const l = document.createElement("span");
+    l.textContent = spot.label;
+    b.append(v, l);
+    b.onclick = () => graph(id);
+  }
+  b.className = cls;
+  b.style.left = (spot.x / 1100 * 100) + "%";
+  b.style.top = (spot.y / 620 * 100) + "%";
+  return b;
+}
+
+const $ = (id) => document.getElementById(id);
+/** The heat pump's values: everything on its device prefix, plus whatever is placed. */
+function mineIds() {
+  const set = new Set(Object.values(roles));
+  if (group) for (const id of Object.keys(states)) if (/^(binary_)?sensor\./.test(id) && id.split(".")[1].startsWith(group)) set.add(id);
+  return [...set].sort();
+}
+function paintPipe(ids, t) {
+  const c = tcolor(t) || "var(--idle)";
+  for (const id of ids) {
+    const el = $(id);
+    if (!el) continue;
+    if (el.classList.contains("arrow")) el.style.fill = c; else el.style.stroke = c;
+  }
+  return c;
+}
+function paintHx(id, t) {
+  const c = tcolor(t);
+  $(id).style.fill = tint(c);
+  $(id).style.stroke = c || "var(--idle)";
+}
+const show = (id, yes) => { $(id).style.display = yes ? "" : "none"; };
+
+function draw() {
+  assign();
+  const found = Object.keys(roles).length > 0;
+  $("view").hidden = !found; $("empty").hidden = found;
+  if (!found) { $("sub").textContent = ""; return; }
+  $("cab-name").textContent = deviceName() || "Heat pump";
+
+  const comp = on("compressor"), dhw = on("hotWaterProd"), brine = on("brinePump"), flow = on("flowPump");
+  const aux = on("aux3") || on("aux6");
+  // Colours from the real temperatures.
+  paintPipe(["p-brine-in", "a-brine-in"], num("brineIn"));
+  paintPipe(["p-brine-out", "a-brine-out"], num("brineOut"));
+  paintPipe(["p-supply", "a-supply"], num("supply"));
+  paintPipe(["p-return", "a-return"], num("ret"));
+  paintPipe(["p-hotgas"], num("discharge"));
+  paintPipe(["p-dhw"], dhw ? num("supply") : null);
+  const brineAvg = num("brineIn") !== null && num("brineOut") !== null ? (num("brineIn") + num("brineOut")) / 2 : num("brineIn");
+  paintHx("hx-evap", brineAvg);
+  paintHx("hx-cond", num("supply"));
+  paintHx("tank", num("hotWater"));
+  paintHx("radiator", num("supply") !== null && num("ret") !== null ? (num("supply") + num("ret")) / 2 : num("supply"));
+
+  // What is running.
+  show("f-brine-in", brine); show("f-brine-out", brine);
+  show("f-supply", flow && !dhw); show("f-return", flow && !dhw);
+  show("f-dhw", flow && dhw); show("f-hotgas", comp);
+  for (const [id, run] of [["r-brine", brine], ["r-flow", flow]]) {
+    $(id).classList.toggle("on", run);
+    $(id).querySelector(".rotor-ring").classList.toggle("on", run);
+    $(id).querySelector(".blades").classList.toggle("spin", run);
+  }
+  $("comp-ring").classList.toggle("on", comp);
+  $("comp-spin").classList.toggle("spin", comp);
+  $("aux-coil").classList.toggle("on", aux);
+  $("alarm").hidden = !on("alarm");
+
+  $("labels").replaceChildren(...SPOTS.map(chip).filter(Boolean));
+
+  // Now: what runs, and for how long.
+  $("now").replaceChildren(...NOW_TILES.filter((r) => roles[r]).map((role) => {
+    const id = roles[role], s = states[id];
+    const b = document.createElement("button");
+    const isBin = id.startsWith("binary_sensor.");
+    const running = s.state === "on";
+    b.className = "tile" + (isBin ? (running ? " on" : "") : " num") + (role === "alarm" ? " fault" : "");
+    const ic = document.createElement("i"); ic.className = "ic";
+    const n = document.createElement("b"); n.textContent = nameOf(id);
+    const d = document.createElement("span");
+    if (isBin) {
+      const word = role === "alarm" ? (running ? "Alarm" : "No alarm") : bad(s) ? "Unavailable" : running ? "Running" : "Not running";
+      const t = since(s);
+      d.textContent = bad(s) || role === "alarm" ? word : `${word} for ${t}`.replace(" for just now", ", just now");
+      b.append(ic, n, d);
+    } else {
+      const f = fmt(s);
+      n.className = "v"; n.textContent = f.text + (f.unit ? " " + f.unit : "");
+      d.textContent = nameOf(id);
+      b.append(ic, n, d);
+    }
+    b.onclick = () => graph(id);
+    return b;
+  }));
+
+  // Running time
+  const runtimes = mineIds().filter((id) => id.startsWith("sensor.") && /runtime|operating_time|drifttid|_hours$/.test(id));
+  $("runblock").hidden = runtimes.length === 0;
+  $("runtimes").replaceChildren(...runtimes.map((id) => {
+    const f = fmt(states[id]);
+    const b = document.createElement("button");
+    b.className = "tile num";
+    const ic = document.createElement("i"); ic.className = "ic";
+    const v = document.createElement("b"); v.className = "v"; v.textContent = f.text + (f.unit ? " " + f.unit : "");
+    const l = document.createElement("span"); l.textContent = nameOf(id).replace(/ runtime$/i, "");
+    b.append(ic, v, l);
+    b.onclick = () => graph(id);
+    return b;
+  }));
+
+  // Every value.
+  const mine = mineIds().sort((a, b) => nameOf(a).localeCompare(nameOf(b)));
+  $("all").replaceChildren(...mine.map((id) => {
+    const tr = document.createElement("tr");
+    const s = states[id];
+    let t;
+    if (id.startsWith("binary_sensor.")) t = s.state === "on" ? "On" : s.state === "off" ? "Off" : "—";
+    else { const f = fmt(s); t = f.text + (f.unit ? " " + f.unit : ""); }
+    const a = document.createElement("td"); a.textContent = nameOf(id);
+    const c = document.createElement("td"); c.textContent = t;
+    tr.append(a, c);
+    tr.tabIndex = 0;
+    tr.onclick = () => graph(id);
+    tr.onkeydown = (e) => { if (e.key === "Enter") graph(id); };
+    return tr;
+  }));
+
+  const times = mine.map((id) => Date.parse(states[id].last_reported || states[id].last_updated || "")).filter(Boolean);
+  const newest = times.length ? Math.max(...times) : 0;
+  const ago = newest ? Math.max(0, Math.round((Date.now() - newest) / 1000)) : null;
+  const when = ago === null ? "" : ago < 90 ? `${ago} s ago` : `${Math.round(ago / 60)} min ago`;
+  const parts = [];
+  if (known("compressor")) parts.push(comp ? "Compressor running" : "Compressor resting");
+  if (dhw) parts.push("making hot water");
+  if (aux) parts.push("auxiliary heater on");
+  $("sub").textContent = parts.join(", ") + (when ? `. Latest reading ${when}.` : ".");
+}
+
+// The last 24 hours: temperatures as lines, compressor and hot water as bands underneath.
+const CHART_LINES = [["supply", "Supply"], ["ret", "Return"], ["hotWater", "Hot water"], ["outdoor", "Outdoor"], ["brineIn", "Brine in"]];
+const LINE_COLORS = { supply: "#D9562A", ret: "#D9A441", hotWater: "#9E3A6A", outdoor: "#6B7B88", brineIn: "#3F8FC4" };
+async function chart() {
+  const tk = await token();
+  const ids = CHART_LINES.map(([r]) => roles[r]).filter(Boolean);
+  const bands = [["compressor", "Compressor"], ["hotWaterProd", "Hot water"], ["aux6", "Aux 6 kW"], ["aux3", "Aux 3 kW"]].filter(([r]) => roles[r]);
+  if (!tk || !ids.length) return;
+  const end = Date.now(), start = end - 86400000;
+  const q = [...ids, ...bands.map(([r]) => roles[r])].map(encodeURIComponent).join(",");
+  const r = await fetch(`/api/enbygg/history/graph?entity_id=${q}&start=${new Date(start).toISOString()}&end=${new Date(end).toISOString()}&points=500`, { headers: { Authorization: "Bearer " + tk } });
+  const box = $("chart");
+  if (!r.ok) { box.innerHTML = '<div class="none">History is off on this server.</div>'; return; }
+  const data = await r.json();
+  const byId = Object.fromEntries((data.lines || []).map((l) => [l.entity_id, l]));
+  const W = 1100, top = 12, plotH = 230, bandH = 16, bandGap = 6;
+  const bandsTop = top + plotH + 26;
+  const H = bandsTop + bands.length * (bandH + bandGap) + 22;
+  const L = 96, R = W - 10;
+  const x = (t) => L + (t - start) / (end - start) * (R - L);
+  let lo = Infinity, hi = -Infinity;
+  for (const id of ids) for (const p of (byId[id] && byId[id].points) || []) { lo = Math.min(lo, p[2]); hi = Math.max(hi, p[3]); }
+  if (!isFinite(lo)) { box.innerHTML = '<div class="none">No history yet: it fills in as readings arrive.</div>'; return; }
+  lo = Math.floor((lo - 2) / 10) * 10; hi = Math.ceil((hi + 2) / 10) * 10;
+  const y = (v) => top + (hi - v) / (hi - lo) * plotH;
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  const el = (name, attrs, text) => { const e = document.createElementNS(ns, name); for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v); if (text !== undefined) e.textContent = text; svg.append(e); return e; };
+  for (let v = lo; v <= hi; v += 10) {
+    el("line", { x1: L, x2: R, y1: y(v), y2: y(v), class: "axis" });
+    el("text", { x: L - 8, y: y(v) + 4, "text-anchor": "end", class: "tick" }, `${v}°`);
+  }
+  for (let h = 0; h <= 24; h += 6) {
+    const t = start + h * 3600000;
+    const d = new Date(t);
+    el("text", { x: x(t), y: top + plotH + 18, "text-anchor": h === 0 ? "start" : h === 24 ? "end" : "middle", class: "tick" },
+      h === 24 ? "now" : d.toLocaleTimeString("sv-SE", { hour: "2-digit", minute: "2-digit" }));
+  }
+  const keys = document.createElement("div"); keys.className = "keys";
+  for (const [role, label] of CHART_LINES) {
+    const l = byId[roles[role]];
+    if (!l || !l.points || !l.points.length) continue;
+    el("path", { class: "line", stroke: LINE_COLORS[role], d: l.points.map((p, i) => `${i ? "L" : "M"} ${x(p[0]).toFixed(1)} ${y(p[1]).toFixed(1)}`).join(" ") });
+    const k = document.createElement("span"); k.innerHTML = `<i style="background:${LINE_COLORS[role]}"></i>`; k.append(label); keys.append(k);
+  }
+  const totals = [];
+  bands.forEach(([role, label], i) => {
+    const by = bandsTop + i * (bandH + bandGap);
+    el("rect", { x: L, y: by, width: R - L, height: bandH, rx: 4, fill: "var(--paper)" });
+    el("text", { x: L - 8, y: by + 12, "text-anchor": "end", class: "band-lbl" }, label);
+    const l = byId[roles[role]];
+    const sts = (l && l.states) || [];
+    let runMs = 0;
+    sts.forEach(([t, st], j) => {
+      if (st !== "on") return;
+      const t0 = Math.max(t, start), t1 = j + 1 < sts.length ? sts[j + 1][0] : end;
+      if (t1 <= t0) return;
+      runMs += t1 - t0;
+      el("rect", { x: x(t0), y: by, width: Math.max(1.5, x(t1) - x(t0)), height: bandH, rx: 3, fill: role === "compressor" ? "var(--rust)" : role === "hotWaterProd" ? "#9E3A6A" : "#C23B22" });
+    });
+    totals.push(`${label} ${fmtNum(runMs / 3600000)} h`);
+  });
+  if (totals.length) {
+    const t = document.createElement("span");
+    t.textContent = "Ran in 24 h: " + totals.join(", ");
+    keys.append(t);
+  }
+  box.replaceChildren(svg, keys);
+}
+
+async function refresh() {
+  const tk = await token();
+  if (!tk) { $("sub").textContent = "Sign in to enbygg first, then open this page from its sidebar."; return; }
+  const r = await fetch("/api/states", { headers: { Authorization: "Bearer " + tk } });
+  if (!r.ok) { $("sub").textContent = "Could not read the values (" + r.status + ")."; return; }
+  states = {};
+  for (const s of await r.json()) states[s.entity_id] = s;
+  if (!$("setup").open) draw();
+}
+
+function openSetup() {
+  const current = { ...roles };
+  const rows = ROLES.map((r) => {
+    const row = document.createElement("label");
+    row.className = "row";
+    const name = document.createElement("span"); name.textContent = r.label;
+    const sel = document.createElement("select");
+    sel.dataset.role = r.role;
+    sel.append(new Option("Not shown", ""));
+    const options = Object.keys(states).filter((id) => fits(id, r.kind)).sort((a, b) => (states[a].attributes.friendly_name || a).localeCompare(states[b].attributes.friendly_name || b));
+    for (const id of options) {
+      const f = fmt(states[id]);
+      const now = id.startsWith("binary_sensor.") ? states[id].state : f.text + (f.unit ? " " + f.unit : "");
+      sel.append(new Option(`${states[id].attributes.friendly_name || id}  (${now})`, id));
+    }
+    sel.value = current[r.role] || "";
+    row.append(name, sel);
+    return row;
+  });
+  $("setup-rows").replaceChildren(...rows);
+  $("setup-note").textContent = admin ? (saved ? "Your choices are saved for everyone." : "These are guesses from the sensors' names. Correct any that are wrong, then save.")
+    : "Only an administrator can save these choices.";
+  $("setup-save").disabled = !admin;
+  $("setup-reset").disabled = !admin || !saved;
+  $("setup").showModal();
+}
+async function saveSetup(reset) {
+  const value = reset ? null : { roles: Object.fromEntries([...$("setup-rows").querySelectorAll("select")].map((s) => [s.dataset.role, s.value || null])) };
+  try {
+    await ws({ type: "frontend/set_system_data", key: SETTINGS_KEY, value });
+    saved = value;
+    $("setup").close();
+    draw(); chart();
+  } catch (e) {
+    $("setup-note").textContent = "Could not save: " + e.message;
+  }
+}
+$("choose").onclick = openSetup;
+$("choose2").onclick = openSetup;
+$("setup-save").onclick = () => saveSetup(false);
+$("setup-reset").onclick = () => saveSetup(true);
+$("setup-cancel").onclick = () => $("setup").close();
+
+$("scale").style.background = `linear-gradient(90deg, ${STOPS.filter(([t]) => t <= 80).map(([t, c]) => `${rgb(c)} ${(t + 10) / 90 * 100}%`).join(", ")})`;
+dark.addEventListener("change", draw);
+loadSettings().then(refresh).then(chart);
+setInterval(refresh, 5000);
+setInterval(chart, 60000);
+</script>
+</body>
+</html>
