@@ -317,8 +317,8 @@ function editorChanged() {
   const hl = state.lang === "st" ? highlightSt : highlightRules;
   $("hl").innerHTML = hl(state.text) + "\n";
   const lines = state.text.split("\n").length;
-  const bad = state.error?.line;
-  $("gutter").innerHTML = Array.from({ length: lines }, (_, i) => (i + 1 === bad ? `<b>${i + 1}</b>` : i + 1)).join("\n") + "\n";
+  const bad = new Set(state.error ? [state.error.line] : (state.result?.skipped || []).map((e) => e.line));
+  $("gutter").innerHTML = Array.from({ length: lines }, (_, i) => (bad.has(i + 1) ? `<b>${i + 1}</b>` : i + 1)).join("\n") + "\n";
   syncScroll();
   $("restore").hidden = !state.ex || state.text === state.ex.src;
 }
@@ -382,7 +382,11 @@ function render() {
     $("status").innerHTML = `<button type="button" class="err" data-line="${e.line}" data-col="${e.col}">${e.line ? `Line ${e.line}, column ${e.col}: ` : ""}${esc(e.message)}</button>`;
   } else if (r) {
     const n = (r.inputs.length ? `reads ${r.inputs.length}` : "reads nothing") + ", " + (r.outputs.length ? `controls ${r.outputs.length}` : "controls nothing");
-    $("status").innerHTML = `<span class="ok">No errors.</span> <span class="kind">It ${n}; ${r.scans} scan${r.scans === 1 ? "" : "s"} so far.</span>`;
+    const skips = r.skipped || [];
+    $("status").innerHTML = skips.length
+      ? skips.map((e) => `<button type="button" class="err" data-line="${e.line}" data-col="${e.col}">Line ${e.line}: ${esc(e.message)}</button>`).join(" ") +
+        ` <span class="kind">${skips.length === 1 ? "That rule is" : "Those rules are"} left out; the others run.</span>`
+      : `<span class="ok">No errors.</span> <span class="kind">It ${n}; ${r.scans} scan${r.scans === 1 ? "" : "s"} so far.</span>`;
   }
   editorChanged();
   const st = r?.st;

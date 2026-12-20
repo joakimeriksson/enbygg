@@ -7,8 +7,9 @@
 //! Requests:
 //!
 //! - `{"op": "check", "lang": "rules" | "st", "source": "…", "world": [entity…]}` compiles the
-//!   source and returns `{"ok": true, "programs": n, "st": "…"}` or
-//!   `{"ok": false, "error": {"line", "col", "message"}}`.
+//!   source and returns `{"ok": true, "programs": n, "st": "…", "skipped": [error…]}` or
+//!   `{"ok": false, "error": {"line", "col", "message"}}`. `skipped` lists the rules left out
+//!   because of a problem while the others run.
 //! - `{"op": "simulate", …the same…, "inputs": [{"t": ms, "entity", "state"}], "until": ms,
 //!   "start_tod": ms, "weekday": 1..7}` runs the program against simulated devices and returns
 //!   what the PLC page's Try it tab shows.
@@ -62,8 +63,15 @@ fn handle_inner(request: &str) -> Result<Json, String> {
         _ => &DslCompiler,
     };
     let opts = Options::default();
-    let (unit, st) = match compiler.compile(source, &world, &opts) {
-        Ok(r) => r,
+    let (unit, st, skipped) = match compiler.compile(source, &world, &opts) {
+        Ok(c) => {
+            let skipped: Vec<Json> = c
+                .skipped
+                .iter()
+                .map(|e| json!({ "line": e.line, "col": e.col, "message": e.message }))
+                .collect();
+            (c.unit, c.structured_text, skipped)
+        }
         Err(e) => {
             return Ok(json!({
                 "ok": false,
@@ -76,6 +84,7 @@ fn handle_inner(request: &str) -> Result<Json, String> {
             "ok": true,
             "programs": unit.instances.len(),
             "st": st,
+            "skipped": skipped,
         })),
         Some("simulate") => {
             let (ins, outs) = bound_entities(&unit);
@@ -145,6 +154,7 @@ fn handle_inner(request: &str) -> Result<Json, String> {
             let mut out = simulate(unit, &setup).to_json();
             out["ok"] = json!(true);
             out["st"] = json!(st);
+            out["skipped"] = json!(skipped);
             out["inputs"] = json!(ins);
             out["outputs"] = json!(outs);
             out["names"] = Json::Object(names);

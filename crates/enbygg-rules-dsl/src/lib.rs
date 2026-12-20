@@ -22,8 +22,7 @@
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
-use enbygg_rules::code::CompiledUnit;
-use enbygg_rules::{Options, SourceCompiler, SourceError, World, WorldEntity};
+use enbygg_rules::{Compiled, Options, SourceCompiler, SourceError, World, WorldEntity};
 
 /// The `.rules` file compiler.
 pub struct DslCompiler;
@@ -33,19 +32,18 @@ impl SourceCompiler for DslCompiler {
         &["rules"]
     }
 
-    fn compile(
-        &self,
-        src: &str,
-        world: &World,
-        opts: &Options,
-    ) -> Result<(CompiledUnit, Option<String>), SourceError> {
-        let st = translate(src, world)?;
+    fn compile(&self, src: &str, world: &World, opts: &Options) -> Result<Compiled, SourceError> {
+        let (st, skipped) = translate_rules(src, world)?;
         let unit = enbygg_rules::compile_st(&st, opts).map_err(|e| SourceError {
             line: 0,
             col: 0,
             message: format!("internal error in generated code ({e}); please report this rule"),
         })?;
-        Ok((unit, Some(st)))
+        Ok(Compiled {
+            unit,
+            structured_text: Some(st),
+            skipped,
+        })
     }
 }
 
@@ -321,6 +319,8 @@ struct Rule {
     line: u32,
     header: Header,
     actions: Vec<(u32, Action)>,
+    /// One of its lines has a problem: it is left out.
+    broken: bool,
 }
 
 struct Parser {
@@ -1163,32 +1163,65 @@ impl Parser {
     }
 }
 
-fn parse(src: &str) -> Result<Vec<Rule>, SourceError> {
+/// The rules in a file, and the problems found. A rule with a problem in its header or in one
+/// of its lines is left out, so the other rules still run.
+fn parse(src: &str) -> (Vec<Rule>, Vec<SourceError>) {
     let mut rules: Vec<Rule> = Vec::new();
+    let mut problems = Vec::new();
     let mut title: Option<String> = None;
+    // Inside a rule whose header could not be read: its lines are skipped with it.
+    let mut in_broken = false;
     for (i, raw) in src.lines().enumerate() {
         let n = (i + 1) as u32;
         let indented = raw.starts_with([' ', '\t']);
-        let toks = tokenize(raw, n)?;
+        let toks = match tokenize(raw, n) {
+            Ok(t) => t,
+            Err(e) => {
+                problems.push(e);
+                if indented {
+                    if let Some(r) = rules.last_mut() {
+                        r.broken = true;
+                    }
+                } else {
+                    in_broken = true;
+                    title = None;
+                }
+                continue;
+            }
+        };
         if toks.is_empty() {
             continue;
         }
         let mut p = Parser::new(toks, n);
         if !indented {
+            in_broken = false;
             if p.eat("rule") {
-                let Some(T::Str(t)) = p.peek().cloned() else {
-                    return err(
+                let named = match p.peek().cloned() {
+                    Some(T::Str(t)) => {
+                        p.pos += 1;
+                        p.eat_sym(":");
+                        p.expect_end().map(|()| t)
+                    }
+                    _ => err(
                         n,
                         "write the rule's name in quotes: rule \"Hallway at night\"",
-                    );
+                    ),
                 };
-                p.pos += 1;
-                p.eat_sym(":");
-                p.expect_end()?;
-                title = Some(t);
+                match named {
+                    Ok(t) => title = Some(t),
+                    Err(e) => problems.push(e),
+                }
                 continue;
             }
-            let header = p.header()?;
+            let header = match p.header() {
+                Ok(h) => h,
+                Err(e) => {
+                    problems.push(e);
+                    in_broken = true;
+                    title = None;
+                    continue;
+                }
+            };
             let text = raw
                 .split('#')
                 .next()
@@ -1200,22 +1233,36 @@ fn parse(src: &str) -> Result<Vec<Rule>, SourceError> {
                 line: n,
                 header,
                 actions: Vec::new(),
+                broken: false,
             });
+        } else if in_broken {
+            continue;
         } else {
             let Some(rule) = rules.last_mut() else {
-                return err(n, "this line is indented but belongs to no rule");
+                problems.push(SourceError {
+                    line: n,
+                    col: 1,
+                    message: "this line is indented but belongs to no rule".into(),
+                });
+                continue;
             };
-            let a = p.action()?;
-            rule.actions.push((n, a));
+            match p.action() {
+                Ok(a) => rule.actions.push((n, a)),
+                Err(e) => {
+                    problems.push(e);
+                    rule.broken = true;
+                }
+            }
         }
     }
     if title.is_some() {
-        return err(
-            src.lines().count() as u32,
-            "a `rule` name needs a rule after it",
-        );
+        problems.push(SourceError {
+            line: src.lines().count() as u32,
+            col: 1,
+            message: "a `rule` name needs a rule after it".into(),
+        });
     }
-    Ok(rules)
+    (rules, problems)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1954,10 +2001,61 @@ fn json_obj(data: &[(String, serde_json::Value)]) -> String {
 
 /// Translate a `.rules` file to Structured Text.
 pub fn translate(src: &str, world: &World) -> Result<String, SourceError> {
-    let rules = parse(src)?;
+    let (st, mut skipped) = translate_rules(src, world)?;
+    if skipped.is_empty() {
+        Ok(st)
+    } else {
+        Err(skipped.remove(0))
+    }
+}
+
+/// Like [`translate`], but a rule with a problem is left out instead of failing the file. Gives
+/// the Structured Text of the rules that work and the problems of the others, in line order.
+/// Fails only when no rule works.
+pub fn translate_rules(
+    src: &str,
+    world: &World,
+) -> Result<(String, Vec<SourceError>), SourceError> {
+    let (rules, mut problems) = parse(src);
     let mut out = String::new();
     let mut owners: HashMap<String, (u32, String)> = HashMap::new();
+    let mut working = 0;
     for (idx, rule) in rules.iter().enumerate() {
+        if rule.broken {
+            continue;
+        }
+        // A rule that fails part-way must not claim the devices it named before failing.
+        let before = owners.clone();
+        match rule_st(rule, idx, world, &mut owners) {
+            Ok(st) => {
+                out.push_str(&st);
+                working += 1;
+            }
+            Err(e) => {
+                problems.push(e);
+                owners = before;
+            }
+        }
+    }
+    problems.sort_by_key(|e| (e.line, e.col));
+    if working == 0 {
+        if problems.is_empty() {
+            return Ok((out, problems));
+        }
+        return Err(problems.remove(0));
+    }
+    Ok((out, problems))
+}
+
+/// One rule as a Structured Text program.
+fn rule_st(
+    rule: &Rule,
+    idx: usize,
+    world: &World,
+    owners: &mut HashMap<String, (u32, String)>,
+) -> Result<String, SourceError> {
+    let mut out = String::new();
+    {
         let mut cx = Ctx {
             world,
             g: Gen::default(),
@@ -2119,7 +2217,7 @@ pub fn translate(src: &str, world: &World) -> Result<String, SourceError> {
                 trig.clone()
             };
             for (l, a) in actions {
-                cx.action(a, *l, &trig, &level, is_while, &mut owners, idx)?;
+                cx.action(a, *l, &trig, &level, is_while, owners, idx)?;
             }
         }
         if sequenced {

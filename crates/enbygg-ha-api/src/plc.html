@@ -92,6 +92,11 @@
   .btn.danger { color: var(--fault); }
   .fileerr { background: var(--fault-soft); border-left: 3px solid var(--fault); padding: 10px 14px; border-radius: 4px; margin: 0 0 18px; }
   .fileerr a { color: inherit; font-weight: 600; }
+  .fileerr .skipped { margin: 6px 0 0; padding-left: 18px; }
+  .fileerr.warn { background: var(--rust-soft); border-left-color: var(--rust); }
+  .check .fight { color: var(--rust); }
+  .check .skips { display: block; margin-top: 4px; }
+  .check .skips button { color: var(--fault); }
 
   /* One program, online. */
   .program { background: var(--sheet); border: 1px solid var(--hair); border-radius: 10px; padding: 16px 18px 14px; margin: 0 0 16px; }
@@ -415,6 +420,10 @@ function ruleWords(file, inst) {
   const from = marks[at][0] - 1;
   const to = at + 1 < marks.length ? marks[at + 1][0] - 1 : lines.length;
   const words = lines.slice(from, to);
+  // A rule is its header and the indented lines under it: stop at the next unindented line, which
+  // starts another rule (also one left out because of a problem, which has no program here).
+  const end = words.findIndex((l, k) => k > 0 && /^\S/.test(l));
+  if (end > 0) words.length = end;
   // Up to the next rule: drop its `rule "…"` line and blank or comment lines between them.
   while (words.length && /^\s*(#.*|rule\b.*)?$/i.test(words[words.length - 1])) words.pop();
   return words.join("\n");
@@ -573,18 +582,19 @@ function renderTree() {
     const s = statusOf(i);
     if (s === "running") running++; else if (s === "stopped") stopped++; else faults++;
   }
-  const bad = mon.files.filter((f) => f.error).length;
+  const bad = mon.files.filter((f) => f.error || f.skipped?.length).length;
   const parts = [`${running} running`];
   if (stopped) parts.push(`${stopped} stopped`);
   if (faults) parts.push(`${faults} faulted`);
-  if (bad) parts.push(`${bad} file${bad === 1 ? "" : "s"} with errors`);
+  if (bad) parts.push(`${bad} file${bad === 1 ? "" : "s"} with problems`);
   $("summary").textContent = mon.files.length ? parts.join(", ") : "No programs yet";
   $("tree").innerHTML = mon.files.map((f) => {
     const unit = mon.units.find((u) => u.unit === f.file);
     const insts = unit ? unit.instances : [];
     return `<div class="file">
       <button type="button" data-file="${esc(f.file)}" aria-current="${f.file === state.file}">${esc(f.file)}<small>${insts.length}</small></button>
-      ${f.error ? `<div class="bad">Error on line ${esc(lineOf(f.error))}</div>` : ""}
+      ${f.error ? `<div class="bad">Error on line ${esc(lineOf(f.error))}</div>`
+        : f.skipped?.length ? `<div class="bad">${f.skipped.length === 1 ? `Rule on line ${f.skipped[0].line} left out` : `${f.skipped.length} rules left out`}</div>` : ""}
       ${insts.map((i) => `<div class="prog" data-file="${esc(f.file)}" data-jump="${esc(i.key)}"><span class="dot ${statusOf(i)}"></span><span>${esc(i.title || i.name)}</span></div>`).join("")}
     </div>`;
   }).join("");
@@ -608,7 +618,13 @@ function renderMain() {
       <button type="button" data-tab="source" aria-pressed="${state.tab === "source"}">Source</button>
       <button type="button" data-tab="sim" aria-pressed="${state.tab === "sim"}">Try it</button>
     </div></div>`;
-  const err = f.error ? `<div class="fileerr">This file has an error, so its last good version is still running. ${esc(f.error)}. <a href="#" data-goto="${esc(lineOf(f.error))}">Show in the source</a></div>` : "";
+  const skipped = f.skipped?.length
+    ? `<div class="fileerr">${f.skipped.length === 1 ? "One rule has a problem and is left out" : `${f.skipped.length} rules have a problem and are left out`}; the others run.
+        <ul class="skipped">${f.skipped.map((e) => `<li><a href="#" data-goto="${e.line}">Line ${e.line}</a>: ${esc(e.message)}</li>`).join("")}</ul></div>`
+    : "";
+  const fights = (f.conflicts || []).map((c) =>
+    `<div class="fileerr warn">${esc(c.name)} is also controlled by ${c.files.map((x) => `<a href="#" data-file="${esc(x)}">${esc(x)}</a>`).join(" and ")}, so the programs will fight over it. Let one program control it, or combine the rules in one file.</div>`).join("");
+  const err = fights + (f.error ? `<div class="fileerr">This file has an error, so its last good version is still running. ${esc(f.error)}. <a href="#" data-goto="${esc(lineOf(f.error))}">Show in the source</a></div>` : "") + skipped;
   if (state.tab === "online") {
     const body = unit.instances.length
       ? unit.instances.map((i) => programHtml(file, i, unit)).join("")
@@ -689,9 +705,9 @@ function updateEditor() {
   const d = state.draft;
   if (!d || !$("src")) return;
   const n = d.text.split("\n").length;
-  const errLine = d.check && !d.check.ok ? d.check.error.line : 0;
+  const bad = new Set(d.check && !d.check.ok ? [d.check.error.line] : (d.check?.skipped || []).map((e) => e.line));
   let g = "";
-  for (let k = 1; k <= n; k++) g += (k === errLine ? `<b>${k}</b>` : k) + "\n";
+  for (let k = 1; k <= n; k++) g += (bad.has(k) ? `<b>${k}</b>` : k) + "\n";
   $("gutter").innerHTML = g;
   $("hl").innerHTML = (d.file.endsWith(".st") ? highlightSt : highlightRules)(d.text) + "\n";
   syncScroll();
@@ -699,9 +715,23 @@ function updateEditor() {
   const c = $("check");
   if (!d.check) { c.className = "check"; c.textContent = "Checking…"; }
   else if (d.check.ok) {
-    c.className = "check ok";
     const p = d.check.programs;
-    c.textContent = `No errors: ${p} program${p === 1 ? "" : "s"}.${changed ? " Save to run the changes." : ""}`;
+    const skips = d.check.skipped || [];
+    if (!skips.length) {
+      c.className = "check ok";
+      c.textContent = `No errors: ${p} program${p === 1 ? "" : "s"}.${changed ? " Save to run the changes." : ""}`;
+    } else {
+      c.className = "check bad";
+      c.innerHTML = `${p} rule${p === 1 ? "" : "s"} can run; ${skips.length === 1 ? "this one is" : "these are"} left out until fixed:` +
+        skips.map((e, k) => `<span class="skips"><button type="button" data-skip="${k}">Line ${e.line}</button>: ${esc(e.message)}</span>`).join("");
+      c.querySelectorAll("[data-skip]").forEach((b) => { const e = skips[+b.dataset.skip]; b.onclick = () => goto(e.line, e.col); });
+    }
+    for (const f of d.check.conflicts || []) {
+      const w = document.createElement("span");
+      w.className = "skips fight";
+      w.textContent = `${f.name} is also controlled by ${f.files.join(" and ")}: the programs will fight over it.`;
+      c.appendChild(w);
+    }
   } else {
     const e = d.check.error;
     // Easy-rules errors name the line only; the phrase they quote shows where in it.
@@ -716,7 +746,8 @@ function updateEditor() {
   const save = $("save");
   save.disabled = !changed;
   save.textContent = d.check && !d.check.ok ? "Save without running" : "Save and run";
-  save.title = d.check && !d.check.ok ? "The file is saved; the previous version keeps running until the error is fixed" : "";
+  save.title = d.check && !d.check.ok ? "The file is saved; the previous version keeps running until the error is fixed"
+    : d.check?.skipped?.length ? "The rules that work start running; the ones with a problem are left out until fixed" : "";
   $("revert").disabled = !changed;
   const sv = $("stview");
   if (sv) sv.innerHTML = state.showSt && d.check?.ok && d.check.structured_text

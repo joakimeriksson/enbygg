@@ -26,18 +26,26 @@ pub struct World {
     pub entities: Vec<WorldEntity>,
 }
 
+/// A compiled file.
+pub struct Compiled {
+    pub unit: crate::code::CompiledUnit,
+    /// The generated Structured Text, when the language is translated to it, for display.
+    pub structured_text: Option<String>,
+    /// Parts left out because of a problem, while the rest runs: rules in a `.rules` file.
+    pub skipped: Vec<crate::SourceError>,
+}
+
 /// A source language the rules engine can load: Structured Text (built in) or the rules DSL.
 pub trait SourceCompiler: Send + Sync {
     /// File extensions this compiler reads, without the dot.
     fn extensions(&self) -> &[&str];
-    /// Compile a file. Also returns the generated Structured Text when the language is
-    /// translated to it, for display.
+    /// Compile a file. Fails when nothing in it can run.
     fn compile(
         &self,
         src: &str,
         world: &World,
         opts: &crate::Options,
-    ) -> Result<(crate::code::CompiledUnit, Option<String>), crate::SourceError>;
+    ) -> Result<Compiled, crate::SourceError>;
 }
 
 /// The built-in Structured Text compiler (`.st` files).
@@ -53,7 +61,11 @@ impl SourceCompiler for StCompiler {
         src: &str,
         _world: &World,
         opts: &crate::Options,
-    ) -> Result<(crate::code::CompiledUnit, Option<String>), crate::SourceError> {
-        Ok((crate::compile_st(src, opts)?, None))
+    ) -> Result<Compiled, crate::SourceError> {
+        Ok(Compiled {
+            unit: crate::compile_st(src, opts)?,
+            structured_text: None,
+            skipped: Vec::new(),
+        })
     }
 }

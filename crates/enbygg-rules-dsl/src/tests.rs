@@ -71,9 +71,11 @@ impl Home {
 
     fn new_at(src: &str, clock: WallClock) -> Self {
         let w = world();
-        let (unit, _st) = DslCompiler
+        let c = DslCompiler
             .compile(src, &w, &Options::default())
             .unwrap_or_else(|e| panic!("{e}\n{}", translate(src, &w).unwrap_or_default()));
+        assert!(c.skipped.is_empty(), "{:?}", c.skipped);
+        let unit = c.unit;
         let mut engine = Engine::new();
         for e in &w.entities {
             engine.set_entity(
@@ -195,7 +197,10 @@ fn when_rule_with_condition_and_notification() {
 fn nothing_fires_on_start_even_if_true() {
     let src = "when front door opens\n  notify \"open\"\n";
     let w = world();
-    let (unit, _) = DslCompiler.compile(src, &w, &Options::default()).unwrap();
+    let unit = DslCompiler
+        .compile(src, &w, &Options::default())
+        .unwrap()
+        .unit;
     let mut e = Engine::new();
     e.set_entity(
         "binary_sensor.front_door",
@@ -238,7 +243,10 @@ fn morning_schedule_with_timed_switch() {
 fn a_device_that_appears_past_the_threshold_does_not_fire() {
     let src = "when outdoor temperature goes below 0\n  notify \"Frost!\"\n";
     let w = world();
-    let (unit, _) = DslCompiler.compile(src, &w, &Options::default()).unwrap();
+    let unit = DslCompiler
+        .compile(src, &w, &Options::default())
+        .unwrap()
+        .unit;
     let mut e = Engine::new();
     e.load("t", unit, 0);
     let run = |e: &mut Engine, state: &str| {
@@ -580,13 +588,14 @@ fn english_words_find_swedish_rooms_and_sensor_kinds() {
     let e = translate("when smoke in kitchen\n  notify \"Fire\"\n", &w).unwrap_err();
     assert!(e.message.contains("no smoke detector"), "{e}");
     // Water in the bathroom fires once, when it is detected.
-    let (unit, _) = DslCompiler
+    let unit = DslCompiler
         .compile(
             "when water in bathroom\n  notify \"Water!\"\n",
             &w,
             &Options::default(),
         )
-        .unwrap();
+        .unwrap()
+        .unit;
     let mut eng = Engine::new();
     let set = |eng: &mut Engine, s: &str| {
         eng.set_entity(
@@ -602,4 +611,69 @@ fn english_words_find_swedish_rooms_and_sensor_kinds() {
     assert_eq!(set(&mut eng, "off"), 0);
     assert_eq!(set(&mut eng, "on"), 1);
     assert_eq!(set(&mut eng, "on"), 0);
+}
+
+#[test]
+fn a_broken_rule_is_left_out_and_the_others_run() {
+    let w = world();
+    let src = "\
+when front door opens
+  notify phone \"Door\"
+
+# A device that doesn't exist.
+when garage door opens
+  notify phone \"Garage\"
+
+# A line that can't be read: its rule goes, not the next one.
+when front door closes
+  hallway light flicker wildly
+
+rule \"Lights out\"
+at 23:00
+  hallway light off
+
+this is not a rule
+  hallway light on
+";
+    let c = DslCompiler.compile(src, &w, &Options::default()).unwrap();
+    let lines: Vec<u32> = c.skipped.iter().map(|e| e.line).collect();
+    assert_eq!(lines, [5, 10, 16], "{:?}", c.skipped);
+    assert!(c.skipped[0].message.contains("garage"), "{}", c.skipped[0]);
+    assert_eq!(
+        c.unit.instances.len(),
+        2,
+        "the door and lights-out rules run"
+    );
+    let st = c.structured_text.unwrap();
+    assert!(st.contains("Lights out") && !st.contains("Garage"), "{st}");
+
+    // The strict form still fails on the first problem, and a file where nothing works fails.
+    assert_eq!(translate(src, &w).unwrap_err().line, 5);
+    let e = DslCompiler
+        .compile(
+            "when garage door opens\n  notify \"x\"\n",
+            &w,
+            &Options::default(),
+        )
+        .err()
+        .unwrap();
+    assert!(e.message.contains("garage"), "{e}");
+}
+
+#[test]
+fn a_skipped_rule_does_not_claim_its_devices() {
+    let w = world();
+    // The first rule fails after naming the hallway light; the second may still control it.
+    let src = "\
+while hallway motion is on
+  hallway light on
+  garage light on
+
+while front door is open
+  hallway light on
+";
+    let c = DslCompiler.compile(src, &w, &Options::default()).unwrap();
+    assert_eq!(c.skipped.len(), 1, "{:?}", c.skipped);
+    assert_eq!(c.skipped[0].line, 3);
+    assert_eq!(c.unit.instances.len(), 1);
 }

@@ -19,7 +19,7 @@ use tokio::time::Instant;
 use crate::engine::{Command, Engine, EntityValue, InstanceInfo, Status};
 use crate::value::Value;
 use crate::vm::WallClock;
-use crate::world::{SourceCompiler, World, WorldEntity};
+use crate::world::{Compiled, SourceCompiler, World, WorldEntity};
 use crate::{Options, SourceError};
 
 /// Where rules come from and how to compile them.
@@ -96,10 +96,27 @@ fn log(log: &Log, source: &str, kind: &str, text: impl Into<String>) {
     }));
 }
 
+/// A device another file also drives.
+struct Conflict {
+    entity: String,
+    name: String,
+    files: Vec<String>,
+}
+
+fn conflicts_json(c: &[Conflict]) -> Json {
+    c.iter()
+        .map(|c| json!({"entity": c.entity, "name": c.name, "files": c.files}))
+        .collect()
+}
+
 #[derive(Default)]
 struct FileState {
     stamp: Option<(SystemTime, u64)>,
     error: Option<SourceError>,
+    /// Rules left out of the running version because of a problem.
+    skipped: Vec<SourceError>,
+    /// The devices the running version drives continuously (`while` rules, bound outputs).
+    outputs: Vec<String>,
     st: Option<String>,
 }
 
@@ -454,6 +471,8 @@ impl Runner {
                             json!({
                                 "file": n,
                                 "error": f.error.as_ref().map(ToString::to_string),
+                                "skipped": f.skipped.iter().map(error_json).collect::<Vec<_>>(),
+                                "conflicts": conflicts_json(&self.conflicts(n, &f.outputs)),
                                 "structured_text": f.st,
                             })
                         })
@@ -495,10 +514,15 @@ impl Runner {
                     let world = self.world();
                     Ok(
                         match compiler.compile(&source, &world, &self.config.options) {
-                            Ok((unit, st)) => json!({
+                            Ok(c) => json!({
                                 "ok": true,
-                                "programs": unit.instances.len(),
-                                "structured_text": st,
+                                "programs": c.unit.instances.len(),
+                                "structured_text": c.structured_text,
+                                "skipped": c.skipped.iter().map(error_json).collect::<Vec<_>>(),
+                                "conflicts": conflicts_json(&self.conflicts(
+                                    &file,
+                                    &crate::sim::bound_entities(&c.unit).1,
+                                )),
                             }),
                             Err(e) => json!({"ok": false, "error": error_json(&e)}),
                         },
@@ -518,9 +542,10 @@ impl Runner {
                         .compiler_for(&p)
                         .ok_or_else(|| format!("{file}: not a .rules or .st file"))?;
                     let world = self.world();
-                    let (unit, _) = compiler
+                    let unit = compiler
                         .compile(&source, &world, &self.config.options)
-                        .map_err(|e| format!("line {}: {}", e.line, e.message))?;
+                        .map_err(|e| format!("line {}: {}", e.line, e.message))?
+                        .unit;
                     let (ins, outs) = crate::sim::bound_entities(&unit);
                     let states = self.hass.states();
                     let mut initial = std::collections::BTreeMap::new();
@@ -585,14 +610,27 @@ impl Runner {
                     let _ = std::fs::remove_file(&tmp);
                     return (Err(format!("cannot save {file}: {e}")), false);
                 }
-                let loaded = self.load_file(&file, &path, compiler.as_ref(), false);
+                let loaded = self.load_file(&file, &path, compiler.as_ref(), false, false);
                 let state = self.files.entry(file.clone()).or_default();
                 state.stamp = std::fs::metadata(&path)
                     .ok()
                     .map(|m| (m.modified().unwrap_or(SystemTime::UNIX_EPOCH), m.len()));
                 let error = state.error.clone();
+                let skipped = state.skipped.clone();
                 match &error {
-                    None => log(&self.log, &file, "info", "saved and running"),
+                    None if skipped.is_empty() => {
+                        log(&self.log, &file, "info", "saved and running");
+                    }
+                    None => log(
+                        &self.log,
+                        &file,
+                        "error",
+                        format!(
+                            "saved and running, without {} rule{} with a problem",
+                            skipped.len(),
+                            if skipped.len() == 1 { "" } else { "s" }
+                        ),
+                    ),
                     Some(e) => log(
                         &self.log,
                         &file,
@@ -605,6 +643,7 @@ impl Runner {
                     Ok(json!({
                         "ok": error.is_none(),
                         "error": error.as_ref().map(error_json),
+                        "skipped": skipped.iter().map(error_json).collect::<Vec<_>>(),
                         "running": loaded,
                     })),
                     loaded,
@@ -734,12 +773,13 @@ impl Runner {
                 .ok()
                 .map(|m| (m.modified().unwrap_or(SystemTime::UNIX_EPOCH), m.len()));
             let state = self.files.entry(name.clone()).or_default();
-            let failed = state.error.is_some();
-            if state.stamp == stamp && !(retry && failed) {
+            let failed = state.error.is_some() || !state.skipped.is_empty();
+            let unchanged = state.stamp == stamp;
+            if unchanged && !(retry && failed) {
                 continue;
             }
             state.stamp = stamp;
-            changed |= self.load_file(&name, &path, compiler.as_ref(), first);
+            changed |= self.load_file(&name, &path, compiler.as_ref(), first, unchanged);
         }
         let gone: Vec<String> = self
             .files
@@ -775,6 +815,7 @@ impl Runner {
         path: &Path,
         compiler: &dyn SourceCompiler,
         first: bool,
+        retry: bool,
     ) -> bool {
         let src = match std::fs::read_to_string(path) {
             Ok(s) => s,
@@ -788,9 +829,47 @@ impl Runner {
         let now = self.now();
         let state = self.files.entry(name.to_string()).or_default();
         match result {
-            Ok((unit, st)) => {
+            Ok(Compiled {
+                unit,
+                structured_text: st,
+                skipped,
+            }) => {
+                // New devices appeared, but a skipped rule still can't find what it needs: keep
+                // the running version (and its timers) as it is.
+                if retry && state.error.is_none() && skipped == state.skipped {
+                    return false;
+                }
+                for e in &skipped {
+                    if !state.skipped.contains(e) {
+                        tracing::warn!("rules: {name}, {e}; this rule is left out, the others run");
+                        log(
+                            &self.log,
+                            name,
+                            "error",
+                            format!("{e}; this rule is left out, the others run"),
+                        );
+                    }
+                }
+                state.skipped = skipped;
+                let outputs = crate::sim::bound_entities(&unit).1;
                 let n = unit.instances.len();
                 self.engine.load(name, unit, now);
+                let before = std::mem::replace(
+                    &mut self.files.entry(name.to_string()).or_default().outputs,
+                    outputs.clone(),
+                );
+                for c in self.conflicts(name, &outputs) {
+                    if !before.contains(&c.entity) {
+                        let msg = format!(
+                            "{} is also controlled by {}: the programs will fight over it",
+                            c.name,
+                            c.files.join(" and ")
+                        );
+                        tracing::warn!("rules: {name}, {msg}");
+                        log(&self.log, name, "error", msg);
+                    }
+                }
+                let state = self.files.entry(name.to_string()).or_default();
                 for s in self.hass.states().all() {
                     if self.engine.uses_entity(s.entity_id.as_str()) {
                         self.engine
@@ -829,6 +908,40 @@ impl Runner {
                 false
             }
         }
+    }
+
+    /// Devices in `outputs` that other files also drive continuously.
+    fn conflicts(&self, file: &str, outputs: &[String]) -> Vec<Conflict> {
+        let states = self.hass.states();
+        outputs
+            .iter()
+            .filter_map(|e| {
+                let mut files: Vec<String> = self
+                    .files
+                    .iter()
+                    .filter(|(n, f)| n.as_str() != file && f.outputs.contains(e))
+                    .map(|(n, _)| n.clone())
+                    .collect();
+                if files.is_empty() {
+                    return None;
+                }
+                files.sort();
+                let name = states
+                    .get(e)
+                    .and_then(|s| {
+                        s.attributes
+                            .get("friendly_name")
+                            .and_then(Json::as_str)
+                            .map(str::to_string)
+                    })
+                    .unwrap_or_else(|| e.clone());
+                Some(Conflict {
+                    entity: e.clone(),
+                    name,
+                    files,
+                })
+            })
+            .collect()
     }
 
     fn world(&self) -> World {

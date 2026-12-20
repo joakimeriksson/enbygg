@@ -134,8 +134,13 @@ suggests the fix:
 Line 3, column 3: nothing matches "hallway lite"; did you mean "hallway light"?
 ```
 
-Click it to jump there. If you save a file with an error, the file is saved, but the previous
-version keeps running until you fix it.
+Click it to jump there. A rule with a problem is left out until you fix it; the other rules in
+the file keep running. A rule that names a device enbygg hasn't seen yet starts by itself when the
+device appears, for example when a plugin connects. In a Structured Text file, an error keeps the
+previous version running until you fix it.
+
+If two files keep the same device on or off (two `while` rules, say), the editor warns you: they
+would fight over it. Put both conditions in one rule, or let one file own the device.
 
 ---
 

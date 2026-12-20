@@ -23,7 +23,7 @@ pub use engine::{Command, Engine, EntityValue, Status};
 #[cfg(feature = "server")]
 pub use runner::RulesConfig;
 pub use vm::{ServiceRequest, WallClock};
-pub use world::{SourceCompiler, StCompiler, World, WorldEntity};
+pub use world::{Compiled, SourceCompiler, StCompiler, World, WorldEntity};
 
 /// An error in a source file, with its position.
 #[derive(Clone, Debug, PartialEq)]
