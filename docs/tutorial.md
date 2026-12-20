@@ -79,10 +79,10 @@ when water in bathroom
   Swedish ones: *bathroom* finds *Badrum*, *attic* finds *Vind*. The same works for `motion in`,
   `smoke in`, `gas in` and `temperature in`.
 - `turns on` (`when fuktsensor badrum turns on`), `opens`, `closes` and `goes above 25` are
-  *events*.
+  *events*. Nothing fires just because enbygg started and the sensor was already wet; it fires
+  when enbygg sees the change happen.
 
-[▶ Try it in the playground](https://joakimeriksson.github.io/enbygg/play/#ex=water) Nothing fires just because
-  enbygg started and the sensor was already wet; it fires when enbygg sees the change happen.
+[▶ Try it in the playground](https://joakimeriksson.github.io/enbygg/play/#ex=water)
 
 More conditions:
 
