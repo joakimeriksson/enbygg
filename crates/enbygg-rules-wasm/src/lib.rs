@@ -20,7 +20,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use enbygg_rules::sim::{SimInput, SimSetup, bound_entities, simulate};
+use enbygg_rules::sim::{SimInput, SimSetup, shown_entities, simulate};
 use enbygg_rules::{EntityValue, Options, SourceCompiler, StCompiler, World, WorldEntity};
 use enbygg_rules_dsl::DslCompiler;
 use serde_json::{Value as Json, json};
@@ -52,6 +52,15 @@ fn handle_inner(request: &str) -> Result<Json, String> {
                         device_class: str_of(e, "device_class").map(str::to_string),
                         state: str_of(e, "state").unwrap_or("unknown").to_string(),
                         area: str_of(e, "area").map(str::to_string),
+                        options: e
+                            .get("options")
+                            .and_then(Json::as_array)
+                            .map(|o| {
+                                o.iter()
+                                    .filter_map(|v| v.as_str().map(str::to_string))
+                                    .collect()
+                            })
+                            .unwrap_or_default(),
                     })
                 })
                 .collect()
@@ -87,12 +96,12 @@ fn handle_inner(request: &str) -> Result<Json, String> {
             "skipped": skipped,
         })),
         Some("simulate") => {
-            let (ins, outs) = bound_entities(&unit);
             let by_id: BTreeMap<&str, &WorldEntity> = world
                 .entities
                 .iter()
                 .map(|e| (e.entity_id.as_str(), e))
                 .collect();
+            let (ins, outs) = shown_entities(&unit, |id| by_id.contains_key(id));
             let mut initial = BTreeMap::new();
             for id in ins.iter().chain(&outs) {
                 if let Some(e) = by_id.get(id.as_str()) {

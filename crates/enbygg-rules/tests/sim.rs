@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use enbygg_rules::sim::{SimInput, SimSetup, bound_entities, simulate};
+use enbygg_rules::sim::{SimInput, SimSetup, bound_entities, shown_entities, simulate};
 use enbygg_rules::{EntityValue, Options, compile_st};
 
 const S: i64 = 1_000_000;
@@ -119,4 +119,57 @@ fn easy_rules_style_programs_that_read_their_own_output_settle() {
     let r = simulate(unit, &setup);
     assert_eq!(r.calls.len(), 2);
     assert_eq!(r.states["light.lamp"], "off");
+}
+
+#[test]
+fn devices_named_in_service_calls_are_shown_and_follow_the_calls() {
+    let src = r#"
+PROGRAM Shower
+VAR_INPUT door : BOOL; {entity 'binary_sensor.front_door'} END_VAR
+VAR edge : R_TRIG; END_VAR
+edge(CLK := door);
+IF edge.Q THEN
+  CALL_SERVICE('select.select_option', 'select.fan_level', '{"option": "High"}');
+  NOTIFY('phone', 'Door');
+END_IF;
+END_PROGRAM
+"#;
+    let unit = compile_st(src, &Options::default()).unwrap();
+    // The service name looks like an entity id too: only real devices count.
+    let known = |id: &str| matches!(id, "binary_sensor.front_door" | "select.fan_level");
+    assert_eq!(
+        shown_entities(&unit, known),
+        (
+            vec!["binary_sensor.front_door".to_string()],
+            vec!["select.fan_level".to_string()]
+        )
+    );
+    let mut initial = BTreeMap::new();
+    for (id, state) in [
+        ("binary_sensor.front_door", "off"),
+        ("select.fan_level", "Normal"),
+    ] {
+        initial.insert(
+            id.to_string(),
+            EntityValue {
+                state: state.into(),
+                ..Default::default()
+            },
+        );
+    }
+    let setup = SimSetup {
+        initial,
+        inputs: vec![input(5 * S, "binary_sensor.front_door", "on")],
+        until: 60 * S,
+        ..Default::default()
+    };
+    let r = simulate(unit, &setup);
+    assert_eq!(r.states["select.fan_level"], "High");
+    assert!(
+        r.changes
+            .iter()
+            .any(|c| c.1 == "select.fan_level" && c.2 == "High"),
+        "{:?}",
+        r.changes
+    );
 }

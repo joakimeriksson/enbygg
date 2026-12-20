@@ -127,6 +127,7 @@ const HELP_RULES = {
   keep: { t: "keep … after", d: "Keeps a while-rule's actions on for a while after the condition ends: the off-delay of a motion light.", ex: "keep 5 min after" },
   for: { t: "for …", d: "After an action, how long it lasts: coffee maker on for 20 min. In a condition, how long it must hold first: when front door has been open for 5 min." },
   after: { t: "after", d: "Used with keep: keep 2 min after." },
+  set: { t: "set … to …", d: "Sets something to an option or a number: a fan level, a mode, a brightness. Options are checked against the device's own list, in any case: set ventilation to high picks the fan level's High.", ex: "when kitchen humidity goes above 70\n  set ventilation to high" },
   notify: { t: "notify …", d: "Sends a message to a phone or another notifier (set one up with the ntfy plugin). Add urgent to ring even when the phone is on silent; high, low and quietly also work.", ex: "notify phone urgent \"Water in the bathroom!\"" },
   on: { t: "on", d: "Turns a light or switch on. Add at 60% for brightness, and warm or cold for the colour of white. In a condition: is on, turns on." },
   off: { t: "off", d: "Turns a light or switch off. In a condition: is off, turns off." },
@@ -180,7 +181,7 @@ function helpFor(file, text, pos) {
 
 const OVERVIEW = {
   rules: { t: "Easy rules", d: "Each rule says when it acts and what it does, in plain words. Name devices the way you would say them; the checker finds the closest match and suggests one when it is unsure. Saving runs the file at once, and a broken rule leaves the previous version running.",
-    blocks: ["rule", "when", "while", "at", "keep", "for", "notify", "in"] },
+    blocks: ["rule", "when", "while", "at", "keep", "for", "set", "notify", "in"] },
   st: { t: "Structured Text (IEC 61131-3)", d: "A PLC program: declare variables, tie inputs and outputs to devices with {entity '…'}, then write the logic. Each scan reads all inputs, runs the logic top to bottom, then writes the outputs, exactly as on a PLC. Timers and counters are the standard IEC blocks.",
     blocks: ["VAR_INPUT", "VAR_OUTPUT", "{entity", "TON", "TOF", "TP", "R_TRIG", "SR", "CTU", "IF", "NOW_TOD", "{events"] },
 };

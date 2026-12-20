@@ -974,9 +974,18 @@ impl Parser {
                         let (n, u) = self.number()?;
                         SetValue::Num(n, u)
                     }
-                    Some(T::Str(s)) | Some(T::Word(s)) => {
+                    Some(T::Str(s)) => {
                         self.pos += 1;
                         SetValue::Text(s)
+                    }
+                    // `set ventilation to boost mode`: the rest of the line is the option.
+                    Some(T::Word(_)) => {
+                        let mut words = Vec::new();
+                        while let Some(T::Word(w)) = self.peek().cloned() {
+                            words.push(w);
+                            self.pos += 1;
+                        }
+                        SetValue::Text(words.join(" "))
                     }
                     _ => return err(self.line, "set it to what?"),
                 };
@@ -1442,6 +1451,11 @@ enum Want {
     OnOff,
     /// Preferred, not required: something with a number ("… goes above 1000").
     Numeric,
+    /// Preferred, not required: something set to one of its options or to a text
+    /// ("set ventilation to high" means the fan-level select, not the plug).
+    Choice,
+    /// Preferred, not required: something set to a number (brightness, a setpoint).
+    Level,
 }
 
 impl Want {
@@ -1456,12 +1470,17 @@ impl Want {
             Want::Numeric => {
                 matches!(domain, "sensor" | "number" | "input_number" | "counter")
             }
+            Want::Choice => matches!(domain, "select" | "input_select" | "text" | "input_text"),
+            Want::Level => matches!(domain, "light" | "number" | "input_number" | "climate"),
         }
     }
 
     /// A preference falls back to anything when nothing of the preferred kind matches.
     fn is_preference(self) -> bool {
-        matches!(self, Want::OnOff | Want::Numeric)
+        matches!(
+            self,
+            Want::OnOff | Want::Numeric | Want::Choice | Want::Level
+        )
     }
 }
 
@@ -1615,7 +1634,7 @@ fn pick<'w>(
                         ),
                     );
                 }
-                Want::Any | Want::OnOff | Want::Numeric => "nothing",
+                Want::Any | Want::OnOff | Want::Numeric | Want::Choice | Want::Level => "nothing",
             };
             err(p.line, format!("{kind} matches `{text}`{hint}"))
         }
@@ -1643,6 +1662,31 @@ fn pick<'w>(
 
 // ---------------------------------------------------------------------------------------------
 // Code generation
+
+/// The select's own spelling of `wanted`, matched without regard to case, spaces or `_`.
+fn pick_option(e: &WorldEntity, wanted: &str, line: u32) -> Result<String, SourceError> {
+    if e.options.is_empty() {
+        return Ok(wanted.to_string());
+    }
+    let norm = |s: &str| -> String {
+        s.chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect()
+    };
+    let w = norm(wanted);
+    if let Some(o) = e.options.iter().find(|o| norm(o) == w) {
+        return Ok(o.clone());
+    }
+    let name = e.name.as_deref().unwrap_or(&e.entity_id);
+    err(
+        line,
+        format!(
+            "`{wanted}` isn't one of {name}'s options: {}",
+            e.options.join(", ")
+        ),
+    )
+}
 
 fn st_str(s: &str) -> String {
     format!("'{}'", s.replace('$', "$$").replace('\'', "$'"))
@@ -2364,7 +2408,11 @@ impl Ctx<'_> {
                 ));
             }
             Action::Set { target, value } => {
-                let e = resolve(self.world, target, Want::Any)?.clone();
+                let want = match value {
+                    SetValue::Text(_) => Want::Choice,
+                    SetValue::Num(..) => Want::Level,
+                };
+                let e = resolve(self.world, target, want)?.clone();
                 let d = e.domain();
                 let (service, data) = match (d, value) {
                     ("light", SetValue::Num(n, _)) => (
@@ -2381,7 +2429,7 @@ impl Ctx<'_> {
                     ),
                     ("select" | "input_select", SetValue::Text(t)) => (
                         format!("{d}.select_option"),
-                        serde_json::json!({"option": t}),
+                        serde_json::json!({"option": pick_option(&e, t, line)?}),
                     ),
                     ("input_text" | "text", SetValue::Text(t)) => {
                         (format!("{d}.set_value"), serde_json::json!({"value": t}))

@@ -105,6 +105,22 @@ when front door opens and nobody home
 
 [▶ Try it in the playground](https://joakimeriksson.github.io/enbygg/play/#ex=away)
 
+`set … to …` picks one of a device's options, such as a ventilation unit's fan level:
+
+```text
+rule "Shower"
+when bathroom humidity goes above 70
+  set ventilation to high
+
+rule "Shower over"
+when bathroom humidity goes below 60
+  set ventilation to normal
+```
+
+The option is checked against the device's own list when you save, in any case: `high` becomes
+`High`, and `turbo` gets "`turbo` isn't one of Ventilation fan level's options: Off, Low, Normal,
+High, Auto". With a number, `set` means a level instead: `set living room lamp to 40%`.
+
 ## 4. Times
 
 ```
@@ -302,7 +318,8 @@ check that the results are identical:
 | `… on`, `… off`, `toggle …` | lights and switches; `at 60%`, `warm`, `cold` |
 | `for 20 min` | how long an action lasts, or how long a state must last first |
 | `keep 5 min after` | holds a while-rule's actions after the condition ends |
-| `notify phone "…"` | sends a message |
+| `set ventilation to high`, `set lamp to 40%` | an option (fan level, mode) or a number |
+| `notify phone "…"`, `notify phone urgent "…"` | sends a message; urgent rings on silent |
 | `is on`, `is above 22`, `turns on`, `opens`, `goes below 0` | conditions and events |
 | `motion in hallway`, `water in bathroom` | devices of a kind, by room |
 | `nobody home`, `someone home`, `sun is down` | presence and the sun |

@@ -15,6 +15,7 @@ fn world() -> World {
         device_class: class.map(str::to_string),
         state: state.into(),
         area: None,
+        options: Vec::new(),
     };
     World {
         entities: vec![
@@ -425,6 +426,7 @@ fn areas_name_things() {
         device_class: Some("motion".into()),
         state: "off".into(),
         area: Some("Attic".into()),
+        options: Vec::new(),
     });
     let st = translate("while motion in attic\n  attic light on\n", &w).unwrap();
     assert!(st.contains("{entity 'light.tradfri_bulb_3'"), "{st}");
@@ -445,6 +447,7 @@ fn what_a_condition_needs_settles_a_shared_name() {
             device_class: Some(class.into()),
             state: state.into(),
             area: None,
+            options: Vec::new(),
         })
     };
     add(
@@ -499,6 +502,7 @@ fn swedish_home() -> World {
         device_class: class.map(str::to_string),
         state: "off".into(),
         area: Some(area.into()),
+        options: Vec::new(),
     };
     World {
         entities: vec![
@@ -676,4 +680,54 @@ while front door is open
     assert_eq!(c.skipped.len(), 1, "{:?}", c.skipped);
     assert_eq!(c.skipped[0].line, 3);
     assert_eq!(c.unit.instances.len(), 1);
+}
+
+#[test]
+fn set_a_fan_level_by_its_option() {
+    let mut w = world();
+    // A plug called Ventilation and the unit's fan-level select, as in a real home.
+    w.entities.push(WorldEntity {
+        entity_id: "switch.ventilation".into(),
+        name: Some("Ventilation".into()),
+        state: "on".into(),
+        ..Default::default()
+    });
+    w.entities.push(WorldEntity {
+        entity_id: "select.ventilation_fan_level".into(),
+        name: Some("Ventilation Fan level".into()),
+        state: "Normal".into(),
+        options: ["Off", "Low", "Normal", "High", "Boost mode"]
+            .map(str::to_string)
+            .to_vec(),
+        ..Default::default()
+    });
+    let st = translate(
+        "when living room humidity goes above 70\n  set ventilation to high\n",
+        &w,
+    )
+    .unwrap();
+    assert!(
+        st.contains(
+            "'select.select_option', 'select.ventilation_fan_level', '{\"option\":\"High\"}'"
+        ),
+        "the select, with its own spelling: {st}"
+    );
+    let st = translate(
+        "when living room humidity goes below 60\n  set ventilation fan level to boost_mode\n",
+        &w,
+    )
+    .unwrap();
+    assert!(st.contains("\"option\":\"Boost mode\""), "{st}");
+    let e = translate(
+        "when living room humidity goes above 70\n  set ventilation to turbo\n",
+        &w,
+    )
+    .unwrap_err();
+    assert_eq!(
+        e.message,
+        "`turbo` isn't one of Ventilation Fan level's options: Off, Low, Normal, High, Boost mode"
+    );
+    // A number still means a level: the living room lamp's brightness.
+    let st = translate("when front door opens\n  set living room lamp to 40%\n", &w).unwrap();
+    assert!(st.contains("light.turn_on"), "{st}");
 }

@@ -88,6 +88,39 @@ pub fn bound_entities(unit: &CompiledUnit) -> (Vec<String>, Vec<String>) {
     (ins, outs.into_iter().collect())
 }
 
+/// Devices a program names in its code without binding them, such as the targets of
+/// `CALL_SERVICE` (`set ventilation to high`). Service names look the same as entity ids, so
+/// only strings `known` accepts count. Notifiers are left out: they have no state to show.
+pub fn named_entities(unit: &CompiledUnit, known: impl Fn(&str) -> bool) -> Vec<String> {
+    let mut out = BTreeSet::new();
+    for i in &unit.instances {
+        for c in &i.code.consts {
+            if let crate::value::Value::Str(s) = c
+                && !s.starts_with("notify.")
+                && known(s)
+            {
+                out.insert(s.to_string());
+            }
+        }
+    }
+    out.into_iter().collect()
+}
+
+/// Bound inputs and outputs, with the devices the program names added to the outputs: what a
+/// simulation shows. See [`bound_entities`] and [`named_entities`].
+pub fn shown_entities(
+    unit: &CompiledUnit,
+    known: impl Fn(&str) -> bool,
+) -> (Vec<String>, Vec<String>) {
+    let (ins, mut outs) = bound_entities(unit);
+    for e in named_entities(unit, known) {
+        if !ins.contains(&e) && !outs.contains(&e) {
+            outs.push(e);
+        }
+    }
+    (ins, outs)
+}
+
 /// Longest simulation accepted: a week.
 pub const MAX_UNTIL: i64 = 7 * DAY_US;
 
@@ -105,6 +138,10 @@ pub fn simulate(unit: CompiledUnit, setup: &SimSetup) -> SimResult {
                 ..Default::default()
             });
         states.insert(id.clone(), v);
+    }
+    // Devices the caller gives a starting state for, such as the targets of service calls.
+    for (id, v) in &setup.initial {
+        states.entry(id.clone()).or_insert_with(|| v.clone());
     }
     // Entities the file does not bind but the scenario changes still count (e.g. sun.sun).
     for i in &setup.inputs {

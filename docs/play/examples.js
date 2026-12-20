@@ -6,6 +6,8 @@ const WORLD = [
   { entity_id: "binary_sensor.front_door", name: "Front door", device_class: "door", area: "Hallway", state: "off" },
   { entity_id: "switch.door_chime", name: "Door chime", area: "Hallway", state: "off" },
   { entity_id: "binary_sensor.bathroom_leak", name: "Bathroom leak sensor", device_class: "moisture", area: "Bathroom", state: "off" },
+  { entity_id: "sensor.bathroom_humidity", name: "Bathroom humidity", device_class: "humidity", area: "Bathroom", state: "45" },
+  { entity_id: "select.ventilation_fan_level", name: "Ventilation fan level", area: "Utility room", state: "Normal", options: ["Off", "Low", "Normal", "High", "Auto"] },
   { entity_id: "light.kitchen", name: "Kitchen light", area: "Kitchen", state: "off" },
   { entity_id: "switch.coffee_maker", name: "Coffee maker", area: "Kitchen", state: "off" },
   { entity_id: "light.living_room_lamp", name: "Living room lamp", area: "Living room", state: "off" },
@@ -39,6 +41,15 @@ when front door opens and nobody home
     src: `rule "Frost warning"
 when outdoor temperature goes below 0
   notify phone "Frost outside"
+` },
+  { id: "shower", lang: "rules", title: "Ventilation after a shower", d: "set … to …: one of a device's options, such as a fan level.", try: "Set the bathroom humidity to 80, then to 55.",
+    src: `rule "Shower"
+when bathroom humidity goes above 70
+  set ventilation to high
+
+rule "Shower over"
+when bathroom humidity goes below 60
+  set ventilation to normal
 ` },
   { id: "morning", lang: "rules", title: "Good morning", d: "at … on weekdays, with brightness, warm white and a duration.", try: "The clock starts at 06:44 on a Monday: wait a minute, then skip ahead 30.",
     start: 6 * 3600000 + 44 * 60000, src: `rule "Good morning"

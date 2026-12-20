@@ -206,7 +206,7 @@
   .lane .track { position: relative; height: 18px; }
   .lane .bar { position: absolute; top: 3px; height: 12px; background: var(--hl-type); border-radius: 3px; }
   .lane.out .bar { background: var(--rust); }
-  .lane .mark { position: absolute; top: 0; font-family: var(--code); font-size: 11.5px; padding-left: 3px; border-left: 1px solid var(--hair); white-space: nowrap; }
+  .lane .mark { position: absolute; top: 0; font-family: var(--code); font-size: 11.5px; padding-left: 3px; border-left: 1px solid var(--hair); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; box-sizing: border-box; }
   .lane .nowline { position: absolute; top: -5px; bottom: -5px; width: 1px; background: var(--ink); opacity: 0.4; }
   .lane.axis { border-bottom: 0; color: var(--muted); font-family: var(--code); font-size: 11.5px; }
   .lane.axis .track { display: flex; justify-content: space-between; }
@@ -1023,6 +1023,7 @@ const HELP_RULES = {
   keep: { t: "keep … after", d: "Keeps a while-rule's actions on for a while after the condition ends: the off-delay of a motion light.", ex: "keep 5 min after" },
   for: { t: "for …", d: "After an action, how long it lasts: coffee maker on for 20 min. In a condition, how long it must hold first: when front door has been open for 5 min." },
   after: { t: "after", d: "Used with keep: keep 2 min after." },
+  set: { t: "set … to …", d: "Sets something to an option or a number: a fan level, a mode, a brightness. Options are checked against the device's own list, in any case: set ventilation to high picks the fan level's High.", ex: "when kitchen humidity goes above 70\n  set ventilation to high" },
   notify: { t: "notify …", d: "Sends a message to a phone or another notifier (set one up with the ntfy plugin). Add urgent to ring even when the phone is on silent; high, low and quietly also work.", ex: "notify phone urgent \"Water in the bathroom!\"" },
   on: { t: "on", d: "Turns a light or switch on. Add at 60% for brightness, and warm or cold for the colour of white. In a condition: is on, turns on." },
   off: { t: "off", d: "Turns a light or switch off. In a condition: is off, turns off." },
@@ -1076,7 +1077,7 @@ function helpFor(file, text, pos) {
 
 const OVERVIEW = {
   rules: { t: "Easy rules", d: "Each rule says when it acts and what it does, in plain words. Name devices the way you would say them; the checker finds the closest match and suggests one when it is unsure. Saving runs the file at once, and a broken rule leaves the previous version running.",
-    blocks: ["rule", "when", "while", "at", "keep", "for", "notify", "in"] },
+    blocks: ["rule", "when", "while", "at", "keep", "for", "set", "notify", "in"] },
   st: { t: "Structured Text (IEC 61131-3)", d: "A PLC program: declare variables, tie inputs and outputs to devices with {entity '…'}, then write the logic. Each scan reads all inputs, runs the logic top to bottom, then writes the outputs, exactly as on a PLC. Timers and counters are the standard IEC blocks.",
     blocks: ["VAR_INPUT", "VAR_OUTPUT", "{entity", "TON", "TOF", "TP", "R_TRIG", "SR", "CTU", "IF", "NOW_TOD", "{events"] },
 };
@@ -1101,6 +1102,7 @@ function helpHtml(file, h) {
 // Try it: run the file against simulated devices on a clock of its own.
 
 const TRUTHY_STATES = new Set(["on", "open", "home", "above_horizon", "detected", "true", "unlocked", "playing"]);
+const FALSY_STATES = new Set(["off", "closed", "not_home", "below_horizon", "clear", "false", "locked", "paused", "idle", "unknown", "unavailable"]);
 function simToggleStates(id) {
   if (id === "sun.sun") return ["above_horizon", "below_horizon"];
   if (id.startsWith("person.") || id.startsWith("device_tracker.")) return ["home", "not_home"];
@@ -1237,7 +1239,8 @@ function simUpdate() {
   }).join("") : `<p class="empty">This file controls no devices.</p>`;
 
   // Timeline: one lane per entity, from 0 to now.
-  const span = Math.max(now, 30000);
+  // A little room after "now" for the latest values.
+  const span = Math.max(now * 1.12, 30000);
   const lanes = [...r.inputs, ...r.outputs];
   const changes = r.changes;
   $("simtl").innerHTML = lanes.map((id) => {
@@ -1245,13 +1248,17 @@ function simUpdate() {
     const segs = [];
     for (const c of changes) if (c.entity === id) { segs.push([from, c.t, st]); st = c.state; from = c.t; }
     segs.push([from, now, st]);
-    const numeric = segs.every((g) => g[2] === "" || !isNaN(parseFloat(g[2])));
-    for (const [a, b, v] of segs) {
-      const x = (a / span) * 100, w = Math.max(0.15, ((b - a) / span) * 100);
-      if (!numeric && TRUTHY_STATES.has(v)) bars += `<span class="bar" style="left:${x}%;width:${w}%" title="${esc(v)} from ${fmtElapsed(a)}"></span>`;
-      if (numeric && a > 0) marks += `<span class="mark" style="left:${x}%">${esc(v)}</span>`;
+    // Numbers and named states (a fan level: Normal, High) show as values; on/off-style states as bars.
+    const numeric = segs.every((g) => g[2] === "" || !isNaN(parseFloat(g[2]))) ||
+      segs.some((g) => !TRUTHY_STATES.has(g[2]) && !FALSY_STATES.has(g[2]));
+    for (const [k, [a, b, v]] of segs.entries()) {
+      // The latest value runs on past "now" into the room left at the end, to stay readable.
+      const end = k === segs.length - 1 ? span : b;
+      const x = (a / span) * 100, w = Math.max(0.15, ((end - a) / span) * 100), wb = Math.max(0.15, ((b - a) / span) * 100);
+      if (!numeric && TRUTHY_STATES.has(v)) bars += `<span class="bar" style="left:${x}%;width:${wb}%" title="${esc(v)} from ${fmtElapsed(a)}"></span>`;
+      // Each value gets the width of its own stretch, so close changes don't overlap.
+      if (numeric) marks += `<span class="mark" style="left:${x}%;max-width:${w}%" title="${esc(v)} from ${fmtElapsed(a)}">${esc(v)}</span>`;
     }
-    if (numeric && segs.length) marks = `<span class="mark" style="left:0">${esc(segs[0][2])}</span>` + marks;
     const isOut = r.outputs.includes(id);
     return `<div class="lane${isOut ? " out" : ""}"><span class="ln">${esc(name(id))}</span><span class="track">${bars}${marks}<span class="nowline" style="left:${(now / span) * 100}%"></span></span></div>`;
   }).join("") + `<div class="lane axis"><span class="ln"></span><span class="track"><span>0:00</span><span>${fmtElapsed(span / 2)}</span><span>${fmtElapsed(span)}</span></span></div>`;

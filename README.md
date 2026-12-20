@@ -36,6 +36,9 @@ when front door opens and nobody home
 at 07:00 on weekdays
   kitchen ceiling on at 40%, warm
   coffee maker on for 20 min
+
+when bathroom humidity goes above 70
+  set ventilation to high
 ```
 
 **`.st` files**: IEC 61131-3 Structured Text, as on a PLC, with variables bound to entities:

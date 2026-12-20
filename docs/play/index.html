@@ -135,7 +135,7 @@
   .lane .track { position: relative; height: 18px; }
   .lane .bar { position: absolute; top: 3px; height: 12px; background: var(--hl-type); border-radius: 3px; }
   .lane.out .bar { background: var(--rust); }
-  .lane .mark { position: absolute; top: 0; font-family: var(--code); font-size: 11.5px; padding-left: 3px; border-left: 1px solid var(--hair); white-space: nowrap; }
+  .lane .mark { position: absolute; top: 0; font-family: var(--code); font-size: 11.5px; padding-left: 3px; border-left: 1px solid var(--hair); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; box-sizing: border-box; }
   .lane .nowline { position: absolute; top: -5px; bottom: -5px; width: 1px; background: var(--ink); opacity: 0.4; }
   .lane.axis { border-bottom: 0; color: var(--muted); font-family: var(--code); font-size: 11.5px; }
   .lane.axis .track { display: flex; justify-content: space-between; }
@@ -205,6 +205,7 @@ function call(req) {
 const state = { ex: null, lang: "rules", text: "", help: null, showSt: false, result: null, error: null, sim: null };
 const fileName = () => (state.lang === "st" ? "playground.st" : "playground.rules");
 const TRUTHY_STATES = new Set(["on", "open", "home", "above_horizon", "detected", "true", "unlocked", "playing"]);
+const FALSY_STATES = new Set(["off", "closed", "not_home", "below_horizon", "clear", "false", "locked", "paused", "idle", "unknown", "unavailable"]);
 function simToggleStates(id) {
   if (id === "sun.sun") return ["above_horizon", "below_horizon"];
   if (id.startsWith("person.")) return ["home", "not_home"];
@@ -441,20 +442,25 @@ function render() {
   }).join("") : `<p class="empty">This program controls no devices${r.calls.some((c) => c.service.startsWith("notify.")) || /notify/i.test(state.text) ? ": it sends messages, listed below" : ""}.</p>`;
 
   // Timeline.
-  const span = Math.max(now, 30000);
+  // A little room after "now" for the latest values.
+  const span = Math.max(now * 1.12, 30000);
   const lanes = [...r.inputs, ...r.outputs];
   $("simtl").innerHTML = lanes.map((id) => {
     let st0 = r.initial[id] ?? "off", from = 0, bars = "", marks = "";
     const segs = [];
     for (const c of r.changes) if (c.entity === id) { segs.push([from, c.t, st0]); st0 = c.state; from = c.t; }
     segs.push([from, now, st0]);
-    const numeric = segs.every((g) => g[2] === "" || !isNaN(parseFloat(g[2])));
-    for (const [a, b, v] of segs) {
-      const x = (a / span) * 100, w = Math.max(0.15, ((b - a) / span) * 100);
-      if (!numeric && TRUTHY_STATES.has(v)) bars += `<span class="bar" style="left:${x}%;width:${w}%" title="${esc(v)} from ${fmtElapsed(a)}"></span>`;
-      if (numeric && a > 0) marks += `<span class="mark" style="left:${x}%">${esc(v)}</span>`;
+    // Numbers and named states (a fan level: Normal, High) show as values; on/off-style states as bars.
+    const numeric = segs.every((g) => g[2] === "" || !isNaN(parseFloat(g[2]))) ||
+      segs.some((g) => !TRUTHY_STATES.has(g[2]) && !FALSY_STATES.has(g[2]));
+    for (const [k, [a, b, v]] of segs.entries()) {
+      // The latest value runs on past "now" into the room left at the end, to stay readable.
+      const end = k === segs.length - 1 ? span : b;
+      const x = (a / span) * 100, w = Math.max(0.15, ((end - a) / span) * 100), wb = Math.max(0.15, ((b - a) / span) * 100);
+      if (!numeric && TRUTHY_STATES.has(v)) bars += `<span class="bar" style="left:${x}%;width:${wb}%" title="${esc(v)} from ${fmtElapsed(a)}"></span>`;
+      // Each value gets the width of its own stretch, so close changes don't overlap.
+      if (numeric) marks += `<span class="mark" style="left:${x}%;max-width:${w}%" title="${esc(v)} from ${fmtElapsed(a)}">${esc(v)}</span>`;
     }
-    if (numeric && segs.length) marks = `<span class="mark" style="left:0">${esc(segs[0][2])}</span>` + marks;
     return `<div class="lane${r.outputs.includes(id) ? " out" : ""}"><span class="ln">${esc(name(id))}</span><span class="track">${bars}${marks}<span class="nowline" style="left:${(now / span) * 100}%"></span></span></div>`;
   }).join("") + `<div class="lane axis"><span class="ln"></span><span class="track"><span>0:00</span><span>${fmtElapsed(span / 2)}</span><span>${fmtElapsed(span)}</span></span></div>`;
 

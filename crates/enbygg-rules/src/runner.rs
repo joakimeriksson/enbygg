@@ -546,8 +546,9 @@ impl Runner {
                         .compile(&source, &world, &self.config.options)
                         .map_err(|e| format!("line {}: {}", e.line, e.message))?
                         .unit;
-                    let (ins, outs) = crate::sim::bound_entities(&unit);
                     let states = self.hass.states();
+                    let (ins, outs) =
+                        crate::sim::shown_entities(&unit, |id| states.get(id).is_some());
                     let mut initial = std::collections::BTreeMap::new();
                     for id in ins.iter().chain(&outs) {
                         if let Some(s) = states.get(id) {
@@ -971,6 +972,16 @@ impl Runner {
                         .and_then(|e| self.hass.area_of(&e))
                         .and_then(|a| self.hass.areas().get(&a))
                         .map(|a| a.name),
+                    options: s
+                        .attributes
+                        .get("options")
+                        .and_then(Json::as_array)
+                        .map(|o| {
+                            o.iter()
+                                .filter_map(|v| v.as_str().map(str::to_string))
+                                .collect()
+                        })
+                        .unwrap_or_default(),
                 })
                 .collect(),
         }
