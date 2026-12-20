@@ -155,7 +155,8 @@ A plugin is a state machine written against the [`enbygg-plugin`](crates/enbygg-
 events go in (bytes arrived, HTTP reply, timer, a command for one of its entities) and actions
 come out (add an entity, publish a state, connect, send, set a timer). It never does I/O itself,
 so the same code runs compiled in, sandboxed as `.wasm`, or in a test with no network. The host
-checks every connection against the plugin's manifest, pins TLS certificates, and restarts a
+checks every connection against the plugin's manifest, pins TLS certificates of devices on your
+network (or checks a public server's certificate the way a browser does), and restarts a
 crashed plugin with its entities `unavailable` meanwhile. See [docs/design.md](docs/design.md) §6.
 
 Two plugins are included as examples:
@@ -307,11 +308,39 @@ unit"), and its entities turn unavailable until it does. Try it without hardware
   (`cargo run -p enbygg-mqtt-broker --example fake_zigbee2mqtt -- 127.0.0.1:1883 user pass`),
   not yet against real hardware.
 
+### Phone notifications through ntfy (`use = "ntfy"`)
+
+[ntfy](https://ntfy.sh) is a free app for Android and iPhone. With this plugin, `notify phone
+"…"` in a rule (or the `notify.phone` service) reaches your phone:
+
+```toml
+[[plugin]]
+use = "ntfy"
+# name = "phone"       # the notifier: notify.phone
+# topic = "…"          # made up for you on first start if left out
+# host = "ntfy.sh"     # or your own ntfy server (with port, http = true, token)
+```
+
+On first start the plugin makes up a long random topic and logs the address to subscribe to in
+the ntfy app (*Subscribe to topic*, then paste it). Anyone who knows a topic on ntfy.sh can read
+it, so keep it to yourself, or run your own ntfy server.
+
+```
+rule "Water alarm"
+when water in bathroom
+  notify phone urgent "Water in the bathroom!"
+```
+
+`urgent` rings even when the phone is on silent; `high`, `low` and `quietly` also work. From
+the service, `data` takes `priority`, `tags` (emoji names, such as `warning`) and `click` (a
+link to open). Messages that can't be delivered are tried again after 5 s, 30 s, 2 min and
+10 min.
+
 ### Building the WebAssembly versions
 
 ```sh
 rustup target add wasm32-unknown-unknown   # once
-scripts/build-plugins.sh                    # dist/plugins/{p1,dirigera,mqtt}.wasm
+scripts/build-plugins.sh                    # dist/plugins/*.wasm
 ```
 
 ## Layout

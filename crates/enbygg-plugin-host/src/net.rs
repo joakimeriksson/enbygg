@@ -1,6 +1,7 @@
 //! The network a plugin gets: TCP, HTTP and WebSocket, with TLS whose certificate is pinned
-//! by SHA-256 (trust on first use for self-signed LAN devices). Every call has a timeout, and
-//! replies are size-limited.
+//! by SHA-256 (trust on first use for self-signed LAN devices) or, for public servers, checked
+//! against the public certificate authorities. Every call has a timeout, and replies are
+//! size-limited.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -138,6 +139,9 @@ pub async fn open(
     let Some(tls) = tls else {
         return Ok((Box::new(tcp), None));
     };
+    if tls.public {
+        return open_public(host, port, tcp).await;
+    }
     let expected = match &tls.pin {
         Some(p) => Some(parse_hex(p).ok_or_else(|| {
             err(
@@ -177,6 +181,40 @@ pub async fn open(
     })?;
     let seen = *verifier.seen.lock();
     Ok((Box::new(stream), seen.map(|f| hex(&f))))
+}
+
+/// TLS to a public server: the certificate must chain to a public certificate authority and
+/// name `host`, as in a browser.
+async fn open_public(
+    host: &str,
+    port: u16,
+    tcp: TcpStream,
+) -> Result<(Box<dyn Stream>, Option<String>), NetError> {
+    let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let config = rustls::ClientConfig::builder_with_provider(Arc::new(provider()))
+        .with_safe_default_protocol_versions()
+        .map_err(io)?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let name = ServerName::try_from(host.to_string()).map_err(io)?;
+    let stream = tokio::time::timeout(
+        TIMEOUT,
+        tokio_rustls::TlsConnector::from(Arc::new(config)).connect(name, tcp),
+    )
+    .await
+    .map_err(|_| err(ErrorKind::Timeout, format!("{host}:{port}: TLS timed out")))?
+    .map_err(|e| {
+        let text = e.to_string();
+        if text.contains("certificate") || text.contains("Certificate") {
+            err(
+                ErrorKind::CertificateMismatch,
+                format!("{host}:{port}: the server's certificate is not valid: {text}"),
+            )
+        } else {
+            io(format!("{host}:{port}: TLS: {text}"))
+        }
+    })?;
+    Ok((Box::new(stream), None))
 }
 
 /// Scheme, host, port and path of an `http(s)://` or `ws(s)://` URL.
@@ -329,5 +367,39 @@ mod tests {
         let t = target("http://hub/a?b=c").ok().map(|t| (t.port, t.path));
         assert_eq!(t, Some((80, "/a?b=c".into())));
         assert!(target("ftp://x").is_err());
+    }
+}
+
+/// TLS to public servers. These reach the internet, so they are ignored by default:
+/// `cargo test -p enbygg-plugin-host -- --ignored`.
+#[cfg(test)]
+mod public_tls {
+    use super::*;
+
+    #[tokio::test]
+    #[ignore = "reaches the internet"]
+    async fn a_public_server_with_a_valid_certificate_works() {
+        let r = http(HttpRequest::new("GET", "https://ntfy.sh/v1/health").tls(Tls::public()))
+            .await
+            .expect("ntfy.sh answers");
+        assert_eq!(r.status, 200);
+    }
+
+    #[tokio::test]
+    #[ignore = "reaches the internet"]
+    async fn a_self_signed_certificate_is_refused() {
+        let e = http(HttpRequest::new("GET", "https://self-signed.badssl.com/").tls(Tls::public()))
+            .await
+            .expect_err("must not be trusted");
+        assert_eq!(e.kind, ErrorKind::CertificateMismatch, "{}", e.message);
+    }
+
+    #[tokio::test]
+    #[ignore = "reaches the internet"]
+    async fn a_certificate_for_another_name_is_refused() {
+        let e = http(HttpRequest::new("GET", "https://wrong.host.badssl.com/").tls(Tls::public()))
+            .await
+            .expect_err("must not be trusted");
+        assert_eq!(e.kind, ErrorKind::CertificateMismatch, "{}", e.message);
     }
 }

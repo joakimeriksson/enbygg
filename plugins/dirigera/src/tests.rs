@@ -81,7 +81,7 @@ fn pairs_with_a_button_press_and_pins_the_certificate() {
     );
     assert_eq!(
         req.tls,
-        Some(Tls { pin: None }),
+        Some(Tls::pinned(None)),
         "first contact: trust on first use"
     );
 
@@ -95,9 +95,7 @@ fn pairs_with_a_button_press_and_pins_the_certificate() {
     assert_eq!(req.url, "https://10.0.0.5:8443/v1/oauth/token");
     assert_eq!(
         req.tls,
-        Some(Tls {
-            pin: Some(CERT.into())
-        }),
+        Some(Tls::pinned(Some(CERT))),
         "pinned from here on"
     );
     let body = req.body.unwrap();
@@ -123,9 +121,7 @@ fn pairs_with_a_button_press_and_pins_the_certificate() {
         Some((
             "wss://10.0.0.5:8443/v1".to_string(),
             vec![("authorization".to_string(), "Bearer tok".to_string())],
-            Some(Tls {
-                pin: Some(CERT.into())
-            })
+            Some(Tls::pinned(Some(CERT)))
         ))
     );
 }
@@ -305,12 +301,7 @@ fn a_refused_token_pairs_again_with_the_same_pin() {
     assert_eq!(h.stored, Some(json!({"certificate": CERT})));
     let (_, req) = last_http(&h);
     assert!(req.url.contains("/oauth/authorize"));
-    assert_eq!(
-        req.tls,
-        Some(Tls {
-            pin: Some(CERT.into())
-        })
-    );
+    assert_eq!(req.tls, Some(Tls::pinned(Some(CERT))));
 }
 
 #[test]

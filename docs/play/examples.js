@@ -20,10 +20,10 @@ while hallway motion is on
   hallway light on
   keep 5 min after
 ` },
-  { id: "water", lang: "rules", title: "Water alarm", d: "when …: acts once when something happens.", try: "Make the leak sensor on.",
+  { id: "water", lang: "rules", title: "Water alarm", d: "when …: acts once when something happens. urgent rings even on silent.", try: "Make the leak sensor on.",
     src: `rule "Water alarm"
 when water in bathroom
-  notify phone "Water in the bathroom!"
+  notify phone urgent "Water in the bathroom!"
 ` },
   { id: "door", lang: "rules", title: "Door left open", d: "has been … for: only if a state lasts.", try: "Open the front door and skip ahead 5 minutes. Close it sooner and nothing happens.",
     src: `rule "Door left open"

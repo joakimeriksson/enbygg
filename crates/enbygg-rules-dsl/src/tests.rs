@@ -156,6 +156,25 @@ fn while_rule_with_keep() {
 }
 
 #[test]
+fn notifications_can_be_urgent() {
+    let mut h =
+        Home::new("when front door opens\n  notify phone urgent \"Door! It's open, 100% $sure\"\n");
+    let calls = h.set("binary_sensor.front_door", "on");
+    assert_eq!(calls.len(), 1);
+    let (service, data) = calls[0].split_once(' ').unwrap();
+    assert_eq!(service, "notify.phone");
+    let data: serde_json::Value = serde_json::from_str(data).unwrap();
+    assert_eq!(data["data"]["priority"], "urgent");
+    assert_eq!(data["message"], "Door! It's open, 100% $sure");
+
+    // Without a target, `urgent` is the priority, not a notifier called "urgent".
+    let mut h = Home::new("when front door opens\n  notify quietly \"Door\"\n");
+    let calls = h.set("binary_sensor.front_door", "on");
+    assert!(calls[0].starts_with("notify.notify "), "{calls:?}");
+    assert!(calls[0].contains("\"priority\":\"low\""), "{calls:?}");
+}
+
+#[test]
 fn when_rule_with_condition_and_notification() {
     let mut h =
         Home::new("when front door opens and nobody home\n  notify phone \"Front door opened!\"\n");

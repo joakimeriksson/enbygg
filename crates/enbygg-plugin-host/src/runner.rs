@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use enbygg_core::domains::light::{self, Light, LightFeatures, LightHandle, LightState, TurnOn};
+use enbygg_core::domains::notify::{self, Notify};
 use enbygg_core::domains::select::{self, Select, SelectHandle};
 use enbygg_core::domains::sensor::{
     self, BinarySensorHandle, SensorHandle, SensorSpec, SensorValue,
@@ -48,6 +49,7 @@ enum Ent {
     Binary(BinarySensorHandle),
     Sensor(SensorHandle),
     Select(SelectHandle),
+    Notify(EntityHandle),
 }
 
 impl Ent {
@@ -58,6 +60,7 @@ impl Ent {
             Ent::Binary(h) => h.entity(),
             Ent::Sensor(h) => h.entity(),
             Ent::Select(h) => h.entity(),
+            Ent::Notify(h) => h,
         }
     }
 }
@@ -624,6 +627,14 @@ impl Runner {
                 })
                 .map(|_| handle.map(Ent::Select))
             }
+            Kind::Notify => {
+                let mut handle = None;
+                notify::add(&hass, info, |h| {
+                    handle = Some(h.clone());
+                    Arc::new(proxy())
+                })
+                .map(|_| handle.map(Ent::Notify))
+            }
         };
         match made {
             Ok(Some(e)) => {
@@ -653,6 +664,9 @@ impl Runner {
             }
             Ent::Select(_) => {
                 select::remove(&self.hass, &id);
+            }
+            Ent::Notify(_) => {
+                notify::remove(&self.hass, &id);
             }
             Ent::Binary(_) | Ent::Sensor(_) => {}
         }
@@ -847,6 +861,18 @@ impl Select for PluginEntity {
     async fn select_option(&self, option: &str) -> Result<(), ServiceError> {
         self.command(Command::SelectOption {
             option: option.to_string(),
+        })
+        .await
+    }
+}
+
+#[async_trait]
+impl Notify for PluginEntity {
+    async fn send_message(&self, m: notify::Message) -> Result<(), ServiceError> {
+        self.command(Command::SendMessage {
+            message: m.message,
+            title: m.title,
+            data: Json::Object(m.data),
         })
         .await
     }

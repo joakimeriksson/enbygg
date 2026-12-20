@@ -24,6 +24,7 @@ enbygg-history = { path = "crates/enbygg-history" }
 enbygg-plugin-p1 = { path = "plugins/p1" }
 enbygg-modbus = { path = "crates/enbygg-modbus" }
 enbygg-plugin-modbus = { path = "plugins/modbus" }
+enbygg-plugin-ntfy = { path = "plugins/ntfy" }
 enbygg-rules = { path = "crates/enbygg-rules", default-features = false }
 enbygg-rules-dsl = { path = "crates/enbygg-rules-dsl" }
 

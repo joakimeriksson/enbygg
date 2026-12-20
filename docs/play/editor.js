@@ -127,7 +127,7 @@ const HELP_RULES = {
   keep: { t: "keep … after", d: "Keeps a while-rule's actions on for a while after the condition ends: the off-delay of a motion light.", ex: "keep 5 min after" },
   for: { t: "for …", d: "After an action, how long it lasts: coffee maker on for 20 min. In a condition, how long it must hold first: when front door has been open for 5 min." },
   after: { t: "after", d: "Used with keep: keep 2 min after." },
-  notify: { t: "notify …", d: "Sends a message to a phone or another notifier.", ex: "notify phone \"Water in the bathroom!\"" },
+  notify: { t: "notify …", d: "Sends a message to a phone or another notifier (set one up with the ntfy plugin). Add urgent to ring even when the phone is on silent; high, low and quietly also work.", ex: "notify phone urgent \"Water in the bathroom!\"" },
   on: { t: "on", d: "Turns a light or switch on. Add at 60% for brightness, and warm or cold for the colour of white. In a condition: is on, turns on." },
   off: { t: "off", d: "Turns a light or switch off. In a condition: is off, turns off." },
   toggle: { t: "toggle", d: "Switches a light or switch the other way." },

@@ -213,6 +213,9 @@ pub enum Kind {
     Select {
         options: Vec<String>,
     },
+    /// Something that delivers messages (`notify.phone`). Messages arrive as
+    /// [`Command::SendMessage`]; it has no state to publish.
+    Notify,
 }
 
 impl Kind {
@@ -224,6 +227,7 @@ impl Kind {
             Kind::BinarySensor { .. } => "binary_sensor",
             Kind::Sensor { .. } => "sensor",
             Kind::Select { .. } => "select",
+            Kind::Notify => "notify",
         }
     }
 }
@@ -281,4 +285,12 @@ pub enum Command {
     },
     /// For selects: one of the entity's options, already checked by the host.
     SelectOption { option: String },
+    /// For notifiers: a message to deliver. `data` holds extras such as `priority`.
+    SendMessage {
+        message: String,
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(default)]
+        data: crate::Json,
+    },
 }

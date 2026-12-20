@@ -326,7 +326,7 @@ pub fn light_command(light: &Json, c: &Command) -> Json {
             }
         }
         // Hue lights have no selects; an empty body changes nothing.
-        Command::SelectOption { .. } => {}
+        Command::SelectOption { .. } | Command::SendMessage { .. } => {}
     }
     Json::Object(m)
 }

@@ -483,7 +483,9 @@ impl Ent {
                     m.insert("transition".into(), json!(t));
                 }
             }
-            Command::SelectOption { .. } => return Err("this entity can't be commanded".into()),
+            Command::SelectOption { .. } | Command::SendMessage { .. } => {
+                return Err("this entity can't be commanded".into());
+            }
         }
         Ok(Json::Object(m))
     }
@@ -500,7 +502,7 @@ impl Ent {
                 What::Text(_) => EntityState::Text { value: None },
                 _ => EntityState::Number { value: None },
             },
-            Kind::Select { .. } => EntityState::Text { value: None },
+            Kind::Select { .. } | Kind::Notify => EntityState::Text { value: None },
         }
     }
 }

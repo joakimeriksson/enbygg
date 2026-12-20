@@ -217,6 +217,7 @@ dependencies = [
  "enbygg-plugin-host",
  "enbygg-plugin-hue",
  "enbygg-plugin-modbus",
+ "enbygg-plugin-ntfy",
  "enbygg-plugin-p1",
  "enbygg-plugin-zigbee2mqtt",
  "enbygg-rules",
@@ -366,6 +367,7 @@ dependencies = [
  "tokio-tungstenite",
  "tracing",
  "wasmi",
+ "webpki-roots",
 ]
 
 [[package]]
@@ -385,6 +387,14 @@ dependencies = [
  "serde",
  "serde_json",
  "toml",
+]
+
+[[package]]
+name = "enbygg-plugin-ntfy"
+version = "0.1.0"
+dependencies = [
+ "enbygg-plugin",
+ "serde_json",
 ]
 
 [[package]]
@@ -1697,6 +1707,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3069154948f5737a8bcd5c55dcdf2c2b59ca776057732e49821167bde268ec6e"
 dependencies = [
  "wast",
+]
+
+[[package]]
+name = "webpki-roots"
+version = "1.0.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7265c9301c16a8711c992c2d8da90ee77ef54b1ed51482d6dfeb00dc756b1297"
+dependencies = [
+ "rustls-pki-types",
 ]
 
 [[package]]

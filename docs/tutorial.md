@@ -78,6 +78,9 @@ when water in bathroom
   one of them detects water. English room names also find
   Swedish ones: *bathroom* finds *Badrum*, *attic* finds *Vind*. The same works for `motion in`,
   `smoke in`, `gas in` and `temperature in`.
+- `notify phone` sends to your phone once the [ntfy plugin](https://github.com/joakimeriksson/enbygg#phone-notifications-through-ntfy-use--ntfy)
+  is set up. `notify phone urgent "…"` rings even when the phone is on silent; `high`, `low`
+  and `quietly` also work.
 - `turns on` (`when fuktsensor badrum turns on`), `opens`, `closes` and `goes above 25` are
   *events*. Nothing fires just because enbygg started and the sensor was already wet; it fires
   when enbygg sees the change happen.

@@ -291,6 +291,8 @@ enum Action {
     Notify {
         target: String,
         message: String,
+        /// `urgent`, `high`, `low` or `min`: how insistently the phone alerts.
+        priority: Option<String>,
     },
     Set {
         target: Phrase,
@@ -929,19 +931,37 @@ impl Parser {
             "notify" | "tell" | "send" => {
                 self.pos += 1;
                 let mut target = String::from("notify");
-                if let Some(T::Word(t)) = self.peek().cloned() {
+                let mut priority = None;
+                let is_priority =
+                    |w: &str| matches!(w, "urgent" | "high" | "low" | "min" | "quiet" | "quietly");
+                if let Some(T::Word(t)) = self.peek().cloned()
+                    && !is_priority(&t)
+                {
                     target = t.replace(['.', '-', ' '], "_");
+                    self.pos += 1;
+                }
+                if let Some(T::Word(p)) = self.peek().cloned()
+                    && is_priority(&p)
+                {
+                    priority = Some(match p.as_str() {
+                        "quiet" | "quietly" => "low".to_string(),
+                        _ => p,
+                    });
                     self.pos += 1;
                 }
                 let Some(T::Str(message)) = self.peek().cloned() else {
                     return err(
                         self.line,
-                        "write the message in quotes: notify phone \"Door opened\"",
+                        "write the message in quotes: notify phone \"Door opened\" (or notify phone urgent \"…\")",
                     );
                 };
                 self.pos += 1;
                 self.expect_end()?;
-                Ok(Action::Notify { target, message })
+                Ok(Action::Notify {
+                    target,
+                    message,
+                    priority,
+                })
             }
             "set" => {
                 self.pos += 1;
@@ -2222,11 +2242,27 @@ impl Ctx<'_> {
                     ));
                 }
             }
-            Action::Notify { target, message } => {
+            Action::Notify {
+                target,
+                message,
+                priority: None,
+            } => {
                 self.g.body.push(format!(
                     "IF {trig} THEN NOTIFY({}, {}); END_IF;",
                     st_str(target),
                     st_str(message)
+                ));
+            }
+            Action::Notify {
+                target,
+                message,
+                priority: Some(p),
+            } => {
+                let data = serde_json::json!({"message": message, "data": {"priority": p}});
+                self.g.body.push(format!(
+                    "IF {trig} THEN CALL_SERVICE({}, '', {}); END_IF;",
+                    st_str(&format!("notify.{target}")),
+                    st_str(&data.to_string())
                 ));
             }
             Action::Set { target, value } => {

@@ -210,20 +210,33 @@ pub enum ErrorKind {
     Io,
 }
 
-/// TLS settings. There is no public CA list yet: devices on the LAN use self-signed
-/// certificates, which are pinned on first use.
+/// TLS settings. Devices on the LAN use self-signed certificates, which are pinned on first
+/// use; public servers (ntfy.sh) are checked against the public certificate authorities.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Tls {
     /// SHA-256 of the certificate to accept, hex. `None` accepts any certificate once and
     /// reports it (in [`Event::Connected`] / [`Response::certificate`]) so the plugin can pin
-    /// it from then on.
+    /// it from then on. Ignored when `public` is set.
     pub pin: Option<String>,
+    /// Check the certificate the way a browser does: issued by a public certificate authority
+    /// (Mozilla's list) for the host name.
+    #[serde(default)]
+    pub public: bool,
 }
 
 impl Tls {
     pub fn pinned(pin: Option<&str>) -> Self {
         Self {
             pin: pin.map(str::to_string),
+            public: false,
+        }
+    }
+
+    /// A public server, checked against the public certificate authorities.
+    pub fn public() -> Self {
+        Self {
+            pin: None,
+            public: true,
         }
     }
 }

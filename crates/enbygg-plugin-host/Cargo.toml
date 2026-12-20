@@ -26,6 +26,9 @@ sha2.workspace = true
 tokio.workspace = true
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 tokio-tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
+# Mozilla's certificate authorities, compiled in: public servers (ntfy.sh) work on devices
+# without a system certificate store.
+webpki-roots = "1"
 tracing.workspace = true
 wasmi = { version = "2", optional = true }
 

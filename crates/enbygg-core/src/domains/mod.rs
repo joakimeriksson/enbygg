@@ -2,6 +2,7 @@
 
 pub mod homeassistant;
 pub mod light;
+pub mod notify;
 pub mod select;
 pub mod sensor;
 pub mod sun;
