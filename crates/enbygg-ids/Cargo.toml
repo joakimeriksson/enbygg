@@ -1,0 +1,13 @@
+[package]
+name = "enbygg-ids"
+description = "enbygg entity ids and slugs, with no runtime dependencies"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde.workspace = true
+
+[lints]
+workspace = true

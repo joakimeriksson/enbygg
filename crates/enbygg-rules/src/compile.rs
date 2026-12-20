@@ -406,7 +406,7 @@ fn binding(decl: &VarDecl, addr: Addr, ty: Ty) -> Result<Option<Binding>> {
     let Some(entity) = p.first() else {
         return err(p.span, "write the entity id: {entity 'light.hallway'}");
     };
-    if enbygg_core::EntityId::parse(&entity).is_err() {
+    if enbygg_ids::EntityId::parse(&entity).is_err() {
         return err(
             p.span,
             format!("`{entity}` is not a valid entity id (domain.object_id)"),

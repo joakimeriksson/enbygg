@@ -541,9 +541,11 @@ scheduling included, runs on a clock of its own against simulated entities. Boun
 their current real states; the user flips inputs at simulated times; services the program calls act
 on the simulated entities (a light turned on reads `on` afterwards, so programs that read their own
 outputs behave). Each request re-simulates from the start, which is cheap because the engine only
-scans when something happens. The simulator itself is pure Rust with no I/O, meant to run in the
-browser too for an interactive tutorial; that build is not done yet (the crate's server parts, the
-runner and its tokio dependency, have to be split off first).
+scans when something happens. The simulator is pure Rust with no I/O, so the same engine also runs
+in the browser: `enbygg-rules` builds without its `server` feature (the runner and tokio), and
+`crates/enbygg-rules-wasm` exports it to a web page as a 657 KB WebAssembly module with no imports
+and no JavaScript glue library. The [rules playground](play/) on the docs site uses it;
+`scripts/build-playground.sh` rebuilds it into `docs/play/`.
 
 ### Ways to write rules
 

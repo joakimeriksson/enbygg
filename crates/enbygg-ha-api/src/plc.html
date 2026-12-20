@@ -863,6 +863,8 @@ async function write(path, value) {
 
 // ---------------------------------------------------------------------------------------------
 // Editor help: syntax highlighting, and an explanation of the word under the cursor.
+// shared-editor:begin  (scripts/build-playground.sh copies from here to the end mark into the
+// playground on the docs site, so keep it free of this page's state.)
 
 const ST_KW = new Set(("PROGRAM END_PROGRAM FUNCTION END_FUNCTION FUNCTION_BLOCK END_FUNCTION_BLOCK VAR VAR_INPUT VAR_OUTPUT " +
   "VAR_IN_OUT VAR_GLOBAL VAR_EXTERNAL VAR_TEMP END_VAR RETAIN CONSTANT IF THEN ELSIF ELSE END_IF CASE OF END_CASE FOR TO BY DO " +
@@ -969,7 +971,7 @@ const HELP_ST = {
   STRING: { t: "STRING", d: "Text in single quotes: 'hello'." },
   NOW_TOD: { t: "NOW_TOD()", d: "The current time of day. Compared with fixed times, the program is woken at exactly those times.", ex: "evening := NOW_TOD() >= TOD#17:00:00 AND NOW_TOD() < TOD#23:30:00;" },
   WEEKDAY: { t: "WEEKDAY()", d: "Today as a number: 1 is Monday, 7 is Sunday." },
-  NOTIFY: { t: "NOTIFY(title, message)", d: "Sends a notification. Called on every scan it would send every time: guard it with an edge.", ex: "leakEdge(CLK := leak);\nIF leakEdge.Q THEN NOTIFY('Water', 'Water in the bathroom!'); END_IF;" },
+  NOTIFY: { t: "NOTIFY(target, message)", d: "Sends a message to notify.<target>, e.g. NOTIFY('phone', 'Hello') calls notify.phone. Called on every scan it would send every time: guard it with an edge.", ex: "leakEdge(CLK := leak);\nIF leakEdge.Q THEN NOTIFY('phone', 'Water in the bathroom!'); END_IF;" },
   CALL_SERVICE: { t: "CALL_SERVICE(service, entity [, data])", d: "Calls any service, e.g. CALL_SERVICE('light.turn_on', 'light.kitchen', '{\"brightness_pct\": 40}'). Guard it with an edge, like NOTIFY." },
   CONFIGURATION: { t: "CONFIGURATION … END_CONFIGURATION", d: "Optional, as on a PLC: declares tasks and which program runs under which. Without one, a program runs on a 100 ms cycle (event-driven).", ex: "CONFIGURATION home\n  RESOURCE main ON enbygg\n    TASK slow (INTERVAL := T#500ms, PRIORITY := 5);\n    PROGRAM living WITH slow : LivingRoom;\n  END_RESOURCE\nEND_CONFIGURATION" },
   TASK: { t: "TASK", d: "Runs programs on a cycle (INTERVAL := T#100ms) or once per rising edge of a BOOL (SINGLE := go). Lower PRIORITY runs first." },
@@ -1061,6 +1063,8 @@ function helpHtml(file, h) {
     ${h.ex || h.ins ? `<button type="button" class="btn" data-insert="1">Insert example</button>` : ""}
     <p class="hint"><button type="button" class="link" data-help="">All building blocks</button></p>`;
 }
+
+// shared-editor:end
 
 // ---------------------------------------------------------------------------------------------
 // Try it: run the file against simulated devices on a clock of its own.

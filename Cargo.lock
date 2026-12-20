@@ -235,6 +235,7 @@ name = "enbygg-core"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "enbygg-ids",
  "getrandom 0.3.4",
  "parking_lot",
  "serde",
@@ -287,6 +288,13 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "enbygg-ids"
+version = "0.1.0"
+dependencies = [
+ "serde",
 ]
 
 [[package]]
@@ -401,6 +409,7 @@ name = "enbygg-rules"
 version = "0.1.0"
 dependencies = [
  "enbygg-core",
+ "enbygg-ids",
  "jiff",
  "parking_lot",
  "serde_json",
@@ -412,12 +421,18 @@ dependencies = [
 name = "enbygg-rules-dsl"
 version = "0.1.0"
 dependencies = [
- "enbygg-core",
+ "enbygg-ids",
  "enbygg-rules",
  "serde_json",
- "tempfile",
- "tokio",
- "tracing",
+]
+
+[[package]]
+name = "enbygg-rules-wasm"
+version = "0.1.0"
+dependencies = [
+ "enbygg-rules",
+ "enbygg-rules-dsl",
+ "serde_json",
 ]
 
 [[package]]

@@ -23,7 +23,7 @@ wasm = ["enbygg-plugin-host/wasm"]
 enbygg-core.workspace = true
 enbygg-ha-api.workspace = true
 enbygg-history.workspace = true
-enbygg-rules.workspace = true
+enbygg-rules = { workspace = true, features = ["server"] }
 enbygg-rules-dsl.workspace = true
 enbygg-demo = { workspace = true, optional = true }
 enbygg-plugin-host = { workspace = true, default-features = false }

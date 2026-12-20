@@ -10,6 +10,7 @@ rust-version = "1.88"
 
 [workspace.dependencies]
 enbygg-core = { path = "crates/enbygg-core" }
+enbygg-ids = { path = "crates/enbygg-ids" }
 enbygg-ha-api = { path = "crates/enbygg-ha-api" }
 enbygg-demo = { path = "crates/enbygg-demo" }
 enbygg-mqtt = { path = "crates/enbygg-mqtt" }
@@ -23,7 +24,7 @@ enbygg-history = { path = "crates/enbygg-history" }
 enbygg-plugin-p1 = { path = "plugins/p1" }
 enbygg-modbus = { path = "crates/enbygg-modbus" }
 enbygg-plugin-modbus = { path = "plugins/modbus" }
-enbygg-rules = { path = "crates/enbygg-rules" }
+enbygg-rules = { path = "crates/enbygg-rules", default-features = false }
 enbygg-rules-dsl = { path = "crates/enbygg-rules-dsl" }
 
 async-trait = "0.1"

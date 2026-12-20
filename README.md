@@ -63,7 +63,9 @@ against simulated devices on a clock of its own (1×, 10×, 60×), so you can fl
 what the program would do without touching anything real.
 
 **New to this? Start with the [tutorial](docs/tutorial.md)**: from a first rule to a PLC program
-with timers, edges and counters.
+with timers, edges and counters. The **[rules playground](https://joakimeriksson.github.io/enbygg/play/)** runs the same engine in
+your browser (compiled to WebAssembly) against a simulated house, so you can try rules without
+installing anything.
 
 **Cyclic PLC programs run event-driven.** A program on a 100 ms task would scan 864,000 times a
 day; enbygg skips the scans that would change nothing and wakes the program only when an input

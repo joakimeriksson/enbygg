@@ -10,6 +10,7 @@ pub mod ast;
 pub mod code;
 pub mod compile;
 pub mod engine;
+#[cfg(feature = "server")]
 pub mod runner;
 pub mod sim;
 pub mod st;
@@ -19,6 +20,7 @@ pub mod world;
 
 pub use compile::{CompileError, Options};
 pub use engine::{Command, Engine, EntityValue, Status};
+#[cfg(feature = "server")]
 pub use runner::RulesConfig;
 pub use vm::{ServiceRequest, WallClock};
 pub use world::{SourceCompiler, StCompiler, World, WorldEntity};

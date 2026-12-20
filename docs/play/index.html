@@ -1,0 +1,476 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>enbygg rules playground</title>
+<meta name="description" content="Write a home automation rule or a PLC program, flip simulated sensors and watch what it does. The enbygg rules engine, in your browser.">
+<link rel="icon" href="logo.svg" type="image/svg+xml">
+<style>
+  :root {
+    --paper: #F4F5F3;
+    --sheet: #FFFFFF;
+    --ink: #1F2428;
+    --muted: #61686E;
+    --hair: #D7DBD6;
+    --rust: #B7410E;
+    --rust-soft: rgba(183, 65, 14, 0.10);
+    --run: #4F7A2F;
+    --off: #E3E6E2;
+    --fault: #B3261E;
+    --fault-soft: rgba(179, 38, 30, 0.09);
+    --code: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    --hl-kw: #9E3A0E; --hl-type: #2B5F8A; --hl-fb: #7A3E9D; --hl-lit: #3D7A2A; --hl-com: #868D93; --hl-prag: #9A5B0C;
+    color-scheme: light dark;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --paper: #1D2125; --sheet: #23282D; --ink: #E6E8E6; --muted: #9AA1A6; --hair: #343A40;
+      --rust: #D9622C; --rust-soft: rgba(217, 98, 44, 0.16); --run: #8DB264; --off: #2B3136;
+      --fault: #F07A6E; --fault-soft: rgba(240, 122, 110, 0.12);
+      --hl-kw: #EC8A55; --hl-type: #84B4DE; --hl-fb: #C9A0E8; --hl-lit: #A2CD7E; --hl-com: #7F878D; --hl-prag: #E2B566;
+    }
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: var(--paper); color: var(--ink); font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; font-variant-numeric: tabular-nums; }
+  button, input, select, textarea { font: inherit; color: inherit; }
+  a { color: var(--rust); }
+  :focus-visible { outline: 2px solid var(--rust); outline-offset: 2px; }
+
+  header.top { display: flex; align-items: center; gap: 14px; padding: 18px 28px; border-bottom: 1px solid var(--hair); background: var(--sheet); }
+  header.top img { width: 34px; height: 34px; }
+  header.top .name { font-weight: 800; font-size: 21px; letter-spacing: -0.02em; }
+  header.top .name span { color: var(--muted); font-weight: 500; }
+  header.top nav { margin-left: auto; display: flex; gap: 18px; font-size: 14.5px; }
+  .intro { max-width: 860px; padding: 22px 28px 0; }
+  .intro h1 { margin: 0 0 6px; font-size: 26px; letter-spacing: -0.02em; line-height: 1.2; }
+  .intro p { margin: 0; color: var(--muted); max-width: 68ch; }
+
+  .layout { display: grid; grid-template-columns: 250px minmax(0, 1fr); gap: 28px; padding: 22px 28px 48px; align-items: start; }
+  @media (max-width: 900px) { .layout { grid-template-columns: minmax(0, 1fr); } .examples { display: none; } }
+  .picker { display: none; margin-bottom: 14px; }
+  @media (max-width: 900px) { .picker { display: block; } .picker select { width: 100%; padding: 8px; border: 1px solid var(--hair); border-radius: 8px; background: var(--sheet); } }
+  .examples h2 { font-size: 13px; color: var(--muted); font-weight: 600; margin: 0 0 6px; }
+  .examples h2 + ul { margin-bottom: 20px; }
+  .examples ul { list-style: none; margin: 0; padding: 0; }
+  .examples a { display: block; padding: 7px 10px; border-radius: 7px; color: var(--ink); text-decoration: none; }
+  .examples a small { display: block; color: var(--muted); font-size: 12.5px; line-height: 1.35; margin-top: 1px; }
+  .examples a:hover { background: var(--off); }
+  .examples a[aria-current="true"] { background: var(--rust-soft); }
+  .examples a[aria-current="true"] b { color: var(--rust); }
+
+  .head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; margin-bottom: 4px; }
+  .head h2 { margin: 0; font-size: 20px; letter-spacing: -0.01em; }
+  .kind { font-size: 13px; color: var(--muted); }
+  .tryhint { margin: 0 0 12px; color: var(--muted); font-size: 14px; }
+  .tryhint b { color: var(--ink); font-weight: 600; }
+
+  .btn { border: 1px solid var(--hair); background: var(--sheet); border-radius: 7px; padding: 5px 12px; cursor: pointer; }
+  .btn:hover { border-color: var(--muted); }
+  .btn[aria-pressed="true"] { background: var(--ink); color: var(--paper); border-color: var(--ink); }
+  .link { border: 0; background: none; padding: 0; color: var(--rust); cursor: pointer; text-decoration: underline; font-size: inherit; }
+
+  /* Editor: a transparent textarea over the highlighted text. */
+  .edwrap { display: grid; grid-template-columns: minmax(0, 1fr) 280px; gap: 16px; align-items: start; }
+  @media (max-width: 1150px) { .edwrap { grid-template-columns: minmax(0, 1fr); } }
+  .editor { display: grid; grid-template-columns: auto 1fr; border: 1px solid var(--hair); border-radius: 8px; background: var(--sheet); overflow: hidden; }
+  .gutter, .editor textarea, .editor .hl { font-family: var(--code); font-size: 13.5px; line-height: 1.6; padding: 12px 10px; margin: 0; tab-size: 2; }
+  .gutter { color: var(--muted); text-align: right; user-select: none; border-right: 1px solid var(--hair); overflow: hidden; white-space: pre; min-width: 40px; }
+  .gutter b { color: var(--fault); }
+  .editor .code { display: grid; min-width: 0; }
+  .editor .code > * { grid-area: 1 / 1; }
+  .editor .hl { white-space: pre; overflow: hidden; pointer-events: none; color: var(--ink); }
+  .editor textarea { border: 0; outline: 0; resize: vertical; min-height: 300px; background: transparent; white-space: pre; overflow: auto; color: transparent; caret-color: var(--ink); }
+  .editor textarea::selection { background: var(--rust-soft); color: transparent; }
+  .t-kw { color: var(--hl-kw); font-weight: 600; } .t-type { color: var(--hl-type); } .t-fb { color: var(--hl-fb); font-weight: 600; }
+  .t-lit { color: var(--hl-lit); } .t-com { color: var(--hl-com); font-style: italic; } .t-prag { color: var(--hl-prag); } .t-op { color: var(--hl-kw); }
+  .help { border: 1px solid var(--hair); border-radius: 8px; background: var(--sheet); padding: 14px 16px; font-size: 14px; }
+  .help h4 { margin: 0 0 6px; font-size: 15px; }
+  .help p { margin: 0 0 10px; }
+  .help .hint { color: var(--muted); font-size: 13px; }
+  .help pre.ex { background: var(--paper); border-radius: 6px; padding: 8px 10px; font-family: var(--code); font-size: 12.5px; overflow-x: auto; margin: 0 0 10px; }
+  .help .blocks { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip { border: 1px solid var(--hair); background: var(--sheet); border-radius: 999px; padding: 2px 10px; font-family: var(--code); font-size: 12.5px; cursor: pointer; }
+  .status { display: flex; gap: 12px; align-items: baseline; flex-wrap: wrap; margin: 8px 0 0; font-size: 14px; }
+  .status .ok { color: var(--run); }
+  .status .err { color: var(--fault); background: none; border: 0; padding: 0; text-align: left; cursor: pointer; text-decoration: underline dotted; }
+  pre.st { background: var(--sheet); border: 1px solid var(--hair); border-radius: 8px; padding: 12px 14px; font-family: var(--code); font-size: 12.5px; line-height: 1.55; overflow-x: auto; margin: 10px 0 0; }
+
+  /* The simulated house. */
+  .sim { margin-top: 30px; border-top: 1px solid var(--hair); padding-top: 20px; }
+  .sim > h3 { margin: 0 0 4px; font-size: 18px; }
+  .simnote { margin: 0 0 12px; color: var(--muted); font-size: 14px; max-width: 70ch; }
+  .simbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 16px; }
+  .speed { display: inline-flex; }
+  .speed .btn { border-radius: 0; margin-left: -1px; }
+  .speed .btn:first-child { border-radius: 7px 0 0 7px; margin-left: 0; }
+  .speed .btn:last-child { border-radius: 0 7px 7px 0; }
+  .simclock { font-family: var(--code); font-size: 13px; color: var(--muted); margin-left: auto; }
+  .simerr { color: var(--fault); font-size: 14px; margin-bottom: 8px; }
+  .simerr:empty { display: none; }
+  .group h4 { font-size: 14px; margin: 0 0 6px; }
+  .group + .group { margin-top: 20px; }
+  .simgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
+  .simgrid .group + .group { margin-top: 0; }
+  .simgrid + .group { margin-top: 20px; }
+  @media (max-width: 760px) { .simgrid { grid-template-columns: 1fr; } .simgrid .group + .group { margin-top: 20px; } }
+  .simrow { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 7px 0; border-bottom: 1px solid var(--hair); }
+  .simrow .nm { font-weight: 600; font-size: 14px; }
+  .simrow .id { font-size: 12.5px; color: var(--muted); font-family: var(--code); }
+  .simval { display: flex; gap: 6px; }
+  .simval input { border: 1px solid var(--hair); border-radius: 6px; padding: 4px 6px; background: var(--paper); font-family: var(--code); width: 6em; }
+  .lamp { font-family: var(--code); font-size: 12.5px; padding: 2px 10px; border-radius: 999px; background: var(--off); color: var(--muted); }
+  .lamp.on { background: var(--rust); color: #fff; }
+  .empty { color: var(--muted); font-size: 14px; margin: 6px 0; }
+  .simtl { border-top: 1px solid var(--hair); }
+  .lane { display: grid; grid-template-columns: 170px 1fr; gap: 10px; align-items: center; min-height: 28px; border-bottom: 1px solid var(--hair); font-size: 13px; }
+  .lane .ln { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+  .lane.out .ln { color: var(--ink); font-weight: 600; }
+  .lane .track { position: relative; height: 18px; }
+  .lane .bar { position: absolute; top: 3px; height: 12px; background: var(--hl-type); border-radius: 3px; }
+  .lane.out .bar { background: var(--rust); }
+  .lane .mark { position: absolute; top: 0; font-family: var(--code); font-size: 11.5px; padding-left: 3px; border-left: 1px solid var(--hair); white-space: nowrap; }
+  .lane .nowline { position: absolute; top: -5px; bottom: -5px; width: 1px; background: var(--ink); opacity: 0.4; }
+  .lane.axis { border-bottom: 0; color: var(--muted); font-family: var(--code); font-size: 11.5px; }
+  .lane.axis .track { display: flex; justify-content: space-between; }
+  @media (max-width: 640px) { .lane { grid-template-columns: 96px 1fr; } }
+  .log { font-size: 13.5px; border-top: 1px solid var(--hair); }
+  .log > div { display: grid; grid-template-columns: 70px 70px 1fr; gap: 10px; padding: 5px 0; border-bottom: 1px solid var(--hair); }
+  .log time, .log .tod { font-family: var(--code); font-size: 12.5px; color: var(--muted); }
+  .log .write { font-family: var(--code); font-size: 12.5px; }
+  footer { padding: 0 28px 40px; color: var(--muted); font-size: 13.5px; max-width: 900px; }
+  .loading { padding: 40px 28px; color: var(--muted); }
+</style>
+</head>
+<body>
+<header class="top">
+  <img src="logo.svg" alt="">
+  <div class="name">enbygg <span>rules playground</span></div>
+  <nav><a href="../tutorial.html">Tutorial</a><a href="https://github.com/joakimeriksson/enbygg">GitHub</a></nav>
+</header>
+<div class="intro">
+  <h1>Write a rule, flip a sensor, watch what happens.</h1>
+  <p>Easy rules or IEC 61131-3 Structured Text, run against a simulated house on a clock of its own. This is the real enbygg rules engine, written in Rust and compiled to WebAssembly: it runs in your browser and sends nothing anywhere.</p>
+</div>
+<div id="app" class="loading">Loading the rules engine…</div>
+<footer>The same engine runs your rules in enbygg, a small home automation core in Rust that speaks Home Assistant's API. Learn the rules language and Structured Text step by step in the <a href="../tutorial.html">tutorial</a>.</footer>
+
+<script src="editor.js"></script>
+<script src="examples.js"></script>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+OVERVIEW.rules.d = "Each rule says when it acts and what it does, in plain words. Name devices the way you would say them; the checker finds the closest match and suggests one when it is unsure.";
+
+// ---------------------------------------------------------------------------------------------
+// The engine.
+
+let engine = null;
+async function loadEngine() {
+  const res = await fetch("enbygg-rules.wasm");
+  const { instance } = WebAssembly.instantiateStreaming && res.headers.get("content-type") === "application/wasm"
+    ? await WebAssembly.instantiateStreaming(res, {})
+    : await WebAssembly.instantiate(await res.arrayBuffer(), {});
+  engine = instance.exports;
+}
+const enc = new TextEncoder(), dec = new TextDecoder();
+let engineBytes = null;
+function call(req) {
+  const x = engine, b = enc.encode(JSON.stringify(req));
+  try {
+    const p = x.alloc(b.length);
+    new Uint8Array(x.memory.buffer, p, b.length).set(b);
+    const o = x.run(p, b.length);
+    const n = new DataView(x.memory.buffer).getUint32(o, true);
+    const text = dec.decode(new Uint8Array(x.memory.buffer, o + 4, n));
+    x.free_result(o);
+    return JSON.parse(text);
+  } catch (e) {
+    // The engine stopped (a bug in it, not in your program): start a fresh one.
+    loadEngine();
+    return { ok: false, error: { line: 0, col: 0, message: "the engine stopped on this program; please report it on GitHub" } };
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// State.
+
+const state = { ex: null, lang: "rules", text: "", help: null, showSt: false, result: null, error: null, sim: null };
+const fileName = () => (state.lang === "st" ? "playground.st" : "playground.rules");
+const TRUTHY_STATES = new Set(["on", "open", "home", "above_horizon", "detected", "true", "unlocked", "playing"]);
+function simToggleStates(id) {
+  if (id === "sun.sun") return ["above_horizon", "below_horizon"];
+  if (id.startsWith("person.")) return ["home", "not_home"];
+  if (/^(binary_sensor|switch|light|input_boolean|fan)\./.test(id)) return ["on", "off"];
+  return null;
+}
+function simNow() { const s = state.sim; return s.ms + (s.playing ? (performance.now() - s.t0) * s.speed : 0); }
+function fmtElapsed(ms) {
+  const t = Math.max(0, ms) / 1000;
+  const h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), s = t % 60;
+  return (h ? `${h}:${String(m).padStart(2, "0")}` : `${m}`) + `:${s.toFixed(1).padStart(4, "0")}`;
+}
+function fmtTod(ms) {
+  const t = Math.floor((((ms % 86400000) + 86400000) % 86400000) / 1000);
+  return [Math.floor(t / 3600), Math.floor(t / 60) % 60, t % 60].map((x) => String(x).padStart(2, "0")).join(":");
+}
+const START_DEFAULT = 18 * 3600000;
+function simReset() {
+  state.sim = { inputs: [], ms: 0, t0: performance.now(), speed: 1, playing: true, start: state.ex?.start ?? START_DEFAULT };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Running: compile and simulate from the start, with the inputs so far. Cheap: the engine only
+// scans when something happens.
+
+const MAX_MS = 7 * 86400000;
+function simRun() {
+  const s = state.sim;
+  const until = Math.min(MAX_MS, Math.round(simNow()));
+  const r = call({ op: "simulate", lang: state.lang, source: state.text, world: WORLD, inputs: s.inputs, until, start_tod: s.start, weekday: 1 });
+  if (r.ok) { state.result = r; state.error = null; } else { state.error = r.error; }
+  render();
+}
+
+// ---------------------------------------------------------------------------------------------
+// The page.
+
+function shell() {
+  const groups = [["rules", "Easy rules"], ["st", "Structured Text (IEC 61131-3)"]];
+  $("app").className = "";
+  $("app").innerHTML = `<div class="layout">
+    <nav class="examples" aria-label="Examples">${groups.map(([lang, title]) => `<h2>${title}</h2><ul>${EXAMPLES.filter((e) => e.lang === lang).map((e) => `<li><a href="#ex=${e.id}" data-ex="${e.id}"><b>${esc(e.title)}</b><small>${esc(e.d)}</small></a></li>`).join("")}</ul>`).join("")}</nav>
+    <main>
+      <div class="picker"><label>Example <select id="picker">${groups.map(([lang, title]) => `<optgroup label="${title}">${EXAMPLES.filter((e) => e.lang === lang).map((e) => `<option value="${e.id}">${esc(e.title)}</option>`).join("")}</optgroup>`).join("")}</select></label></div>
+      <div class="head"><h2 id="extitle"></h2><span class="kind" id="exkind"></span></div>
+      <p class="tryhint" id="tryhint"></p>
+      <div class="edwrap">
+        <div class="editor"><div class="gutter" id="gutter"></div><div class="code"><pre class="hl" id="hl" aria-hidden="true"></pre><textarea id="src" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Program source"></textarea></div></div>
+        <aside class="help" id="help" aria-live="polite"></aside>
+      </div>
+      <div class="status"><span id="status"></span><button type="button" class="link" id="showst" hidden></button><button type="button" class="link" id="restore" hidden>Restore the example</button></div>
+      <pre class="st" id="st" hidden></pre>
+
+      <section class="sim" aria-label="Simulated house">
+        <h3>The simulated house</h3>
+        <p class="simnote">The program runs as you type. Flip its inputs and watch what it does; the clock runs on its own, faster if you like.</p>
+        <div class="simbar">
+          <button class="btn" id="simplay" type="button"></button>
+          <span class="speed" role="group" aria-label="Speed">${[1, 10, 60].map((x) => `<button class="btn" type="button" data-speed="${x}">${x}×</button>`).join("")}</span>
+          <button class="btn" type="button" data-skip="60000">+1 min</button>
+          <button class="btn" type="button" data-skip="600000">+10 min</button>
+          <button class="btn" id="simreset" type="button">Start over</button>
+          <span class="simclock" id="simclock"></span>
+        </div>
+        <div class="simerr" id="simerr"></div>
+        <div class="simgrid">
+          <div class="group"><h4>Inputs: flip them</h4><div id="simins"></div></div>
+          <div class="group"><h4>Outputs: what the program sets</h4><div id="simouts"></div></div>
+        </div>
+        <div class="group"><h4>Timeline</h4><div id="simtl" class="simtl"></div></div>
+        <div class="group"><h4>What the program did</h4><div id="simcalls" class="log"></div></div>
+      </section>
+    </main>
+  </div>`;
+
+  const ta = $("src");
+  ta.addEventListener("input", () => { state.text = ta.value; editorChanged(); simRun(); });
+  ta.addEventListener("scroll", syncScroll);
+  for (const ev of ["click", "keyup", "focus"]) ta.addEventListener(ev, () => showHelp(helpFor(fileName(), ta.value, ta.selectionStart)));
+  ta.addEventListener("keydown", (e) => {
+    if (e.key === "Tab" && !e.shiftKey) { e.preventDefault(); insertAtCursor("  "); }
+  });
+  $("picker").onchange = (e) => { location.hash = "ex=" + e.target.value; };
+  $("showst").onclick = () => { state.showSt = !state.showSt; render(); };
+  $("restore").onclick = () => openExample(state.ex.id, true);
+  $("simplay").onclick = () => {
+    const s = state.sim;
+    if (s.playing) { s.ms = simNow(); s.playing = false; } else { s.t0 = performance.now(); s.playing = true; }
+    render();
+  };
+  $("simreset").onclick = () => { simReset(); simRun(); };
+  document.querySelectorAll("[data-speed]").forEach((b) => (b.onclick = () => {
+    const s = state.sim; s.ms = simNow(); s.t0 = performance.now(); s.speed = +b.dataset.speed; render();
+  }));
+  document.querySelectorAll("[data-skip]").forEach((b) => (b.onclick = () => {
+    const s = state.sim; s.ms = simNow() + +b.dataset.skip; s.t0 = performance.now(); simRun();
+  }));
+  $("help").addEventListener("click", (e) => {
+    const chip = e.target.closest("[data-help]");
+    if (chip) { const k = chip.dataset.help; showHelp(k ? (state.lang === "st" ? HELP_ST : HELP_RULES)[k] : null); return; }
+    if (e.target.closest("[data-insert]") && state.help) insertAtCursor(state.help.ins || state.help.ex);
+  });
+  $("status").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-line]");
+    if (b) goto(+b.dataset.line, +b.dataset.col);
+  });
+}
+
+function editorChanged() {
+  const ta = $("src");
+  const hl = state.lang === "st" ? highlightSt : highlightRules;
+  $("hl").innerHTML = hl(state.text) + "\n";
+  const lines = state.text.split("\n").length;
+  const bad = state.error?.line;
+  $("gutter").innerHTML = Array.from({ length: lines }, (_, i) => (i + 1 === bad ? `<b>${i + 1}</b>` : i + 1)).join("\n") + "\n";
+  syncScroll();
+  $("restore").hidden = !state.ex || state.text === state.ex.src;
+}
+function syncScroll() {
+  const ta = $("src");
+  $("gutter").scrollTop = ta.scrollTop; $("hl").scrollTop = ta.scrollTop; $("hl").scrollLeft = ta.scrollLeft;
+}
+function showHelp(h) {
+  if (h === state.help && $("help").innerHTML) return;
+  state.help = h;
+  $("help").innerHTML = helpHtml(fileName(), h);
+}
+function insertAtCursor(text) {
+  const ta = $("src");
+  ta.focus();
+  if (!document.execCommand || !document.execCommand("insertText", false, text)) {
+    ta.setRangeText(text, ta.selectionStart, ta.selectionEnd, "end");
+    ta.dispatchEvent(new Event("input"));
+  }
+}
+function goto(line, col) {
+  const ta = $("src"), lines = ta.value.split("\n");
+  let pos = 0;
+  for (let i = 0; i < Math.min(line - 1, lines.length); i++) pos += lines[i].length + 1;
+  pos += Math.max(0, (col || 1) - 1);
+  ta.focus(); ta.setSelectionRange(pos, pos);
+  ta.scrollTop = Math.max(0, (line - 4) * 21.6);
+  syncScroll();
+}
+
+function openExample(id, force) {
+  const ex = EXAMPLES.find((e) => e.id === id) || EXAMPLES[0];
+  if (state.ex === ex && !force) return;
+  state.ex = ex; state.lang = ex.lang; state.text = ex.src; state.showSt = false; state.help = null; state.result = null; state.error = null;
+  $("src").value = ex.src;
+  $("extitle").textContent = ex.title;
+  $("exkind").textContent = ex.lang === "st" ? "Structured Text" : "Easy rules";
+  $("tryhint").innerHTML = `<b>Try it:</b> ${esc(ex.try)}`;
+  $("picker").value = ex.id;
+  document.querySelectorAll("[data-ex]").forEach((a) => a.setAttribute("aria-current", String(a.dataset.ex === ex.id)));
+  $("simins").dataset.key = "-";
+  showHelp(null);
+  simReset();
+  editorChanged();
+  simRun();
+}
+
+function simSet(entity, value) {
+  state.sim.inputs.push({ t: Math.round(simNow()), entity, state: String(value) });
+  simRun();
+}
+
+function render() {
+  const s = state.sim, r = state.result, now = simNow();
+  // Status line.
+  if (state.error) {
+    const e = state.error;
+    $("status").innerHTML = `<button type="button" class="err" data-line="${e.line}" data-col="${e.col}">${e.line ? `Line ${e.line}, column ${e.col}: ` : ""}${esc(e.message)}</button>`;
+  } else if (r) {
+    const n = (r.inputs.length ? `reads ${r.inputs.length}` : "reads nothing") + ", " + (r.outputs.length ? `controls ${r.outputs.length}` : "controls nothing");
+    $("status").innerHTML = `<span class="ok">No errors.</span> <span class="kind">It ${n}; ${r.scans} scan${r.scans === 1 ? "" : "s"} so far.</span>`;
+  }
+  editorChanged();
+  const st = r?.st;
+  $("showst").hidden = !st || !!state.error;
+  $("showst").textContent = state.showSt ? "Hide the Structured Text" : "Show the Structured Text it becomes";
+  $("st").hidden = !(st && state.showSt) || !!state.error;
+  if (st && state.showSt) $("st").innerHTML = highlightSt(st);
+
+  // Clock and controls.
+  $("simplay").textContent = s.playing ? "Pause" : "Play";
+  document.querySelectorAll("[data-speed]").forEach((b) => b.setAttribute("aria-pressed", String(+b.dataset.speed === s.speed)));
+  $("simclock").textContent = `${fmtElapsed(now)} in, Monday ${fmtTod(s.start + now)}`;
+  $("simerr").textContent = state.error && r ? "The program has an error: the house shows the last version that worked." : "";
+  if (!r) return;
+  const name = (id) => r.names[id] || id;
+
+  // Inputs: built once per set of entities.
+  const insKey = r.inputs.join(",");
+  if ($("simins").dataset.key !== insKey) {
+    $("simins").dataset.key = insKey;
+    $("simins").innerHTML = r.inputs.length ? r.inputs.map((id) => {
+      const ctl = simToggleStates(id)
+        ? `<button class="btn" type="button" data-sim="${esc(id)}"></button>`
+        : `<form class="simval" data-simform="${esc(id)}"><input aria-label="New value for ${esc(name(id))}" inputmode="decimal"><button class="btn" type="submit">Set</button></form>`;
+      return `<div class="simrow"><div><div class="nm">${esc(name(id))}</div><div class="id">${esc(id)} · now <span data-simstate="${esc(id)}"></span></div></div>${ctl}</div>`;
+    }).join("") : `<p class="empty">This program reads no devices: it acts on the clock. Skip ahead to see it.</p>`;
+    $("simins").querySelectorAll("[data-sim]").forEach((b) => (b.onclick = () => {
+      const id = b.dataset.sim, tog = simToggleStates(id), cur = state.result.states[id] || "";
+      simSet(id, TRUTHY_STATES.has(cur) ? tog[1] : tog[0]);
+    }));
+    $("simins").querySelectorAll("[data-simform]").forEach((f) => (f.onsubmit = (e) => {
+      e.preventDefault();
+      const v = f.querySelector("input").value.trim();
+      if (v) simSet(f.dataset.simform, v);
+    }));
+  }
+  for (const id of r.inputs) {
+    const cur = r.states[id] ?? "";
+    const el = document.querySelector(`[data-simstate="${CSS.escape(id)}"]`);
+    if (el) el.textContent = cur.replace("_", " ");
+    const b = document.querySelector(`[data-sim="${CSS.escape(id)}"]`);
+    if (b) { const tog = simToggleStates(id); b.textContent = `Make it ${(TRUTHY_STATES.has(cur) ? tog[1] : tog[0]).replace("_", " ")}`; }
+  }
+  $("simouts").innerHTML = r.outputs.length ? r.outputs.map((id) => {
+    const cur = r.states[id] ?? "";
+    return `<div class="simrow"><div><div class="nm">${esc(name(id))}</div><div class="id">${esc(id)}</div></div><span class="lamp${TRUTHY_STATES.has(cur) ? " on" : ""}">${esc(cur)}</span></div>`;
+  }).join("") : `<p class="empty">This program controls no devices${r.calls.some((c) => c.service.startsWith("notify.")) || /notify/i.test(state.text) ? ": it sends messages, listed below" : ""}.</p>`;
+
+  // Timeline.
+  const span = Math.max(now, 30000);
+  const lanes = [...r.inputs, ...r.outputs];
+  $("simtl").innerHTML = lanes.map((id) => {
+    let st0 = r.initial[id] ?? "off", from = 0, bars = "", marks = "";
+    const segs = [];
+    for (const c of r.changes) if (c.entity === id) { segs.push([from, c.t, st0]); st0 = c.state; from = c.t; }
+    segs.push([from, now, st0]);
+    const numeric = segs.every((g) => g[2] === "" || !isNaN(parseFloat(g[2])));
+    for (const [a, b, v] of segs) {
+      const x = (a / span) * 100, w = Math.max(0.15, ((b - a) / span) * 100);
+      if (!numeric && TRUTHY_STATES.has(v)) bars += `<span class="bar" style="left:${x}%;width:${w}%" title="${esc(v)} from ${fmtElapsed(a)}"></span>`;
+      if (numeric && a > 0) marks += `<span class="mark" style="left:${x}%">${esc(v)}</span>`;
+    }
+    if (numeric && segs.length) marks = `<span class="mark" style="left:0">${esc(segs[0][2])}</span>` + marks;
+    return `<div class="lane${r.outputs.includes(id) ? " out" : ""}"><span class="ln">${esc(name(id))}</span><span class="track">${bars}${marks}<span class="nowline" style="left:${(now / span) * 100}%"></span></span></div>`;
+  }).join("") + `<div class="lane axis"><span class="ln"></span><span class="track"><span>0:00</span><span>${fmtElapsed(span / 2)}</span><span>${fmtElapsed(span)}</span></span></div>`;
+
+  // Calls.
+  const calls = r.calls.slice(-60).reverse();
+  $("simcalls").innerHTML = calls.length ? calls.map((c) => {
+    const what = c.service.startsWith("notify.") ? `${c.service}: ${c.data.message ?? ""}` : `${c.service} ${name(c.entity)}`;
+    const extra = Object.entries(c.data || {}).filter(([k]) => !["entity_id", "message", "title"].includes(k)).map(([k, v]) => `${k} ${v}`).join(", ");
+    return `<div><time>${fmtElapsed(c.t)}</time><span class="tod">${fmtTod(s.start + c.t)}</span><span class="write">${esc(what)}${extra ? ` (${esc(extra)})` : ""}</span></div>`;
+  }).join("") : `<p class="empty">Nothing yet. ${r.inputs.length ? "Flip an input." : "Skip ahead."}</p>`;
+}
+
+function route() {
+  const id = new URLSearchParams(location.hash.slice(1)).get("ex");
+  openExample(id || EXAMPLES[0].id);
+}
+
+(async () => {
+  try {
+    await loadEngine();
+  } catch (e) {
+    $("app").textContent = `The rules engine could not load in this browser (${e.message}). It needs WebAssembly, which every current browser has.`;
+    return;
+  }
+  shell();
+  window.addEventListener("hashchange", route);
+  route();
+  setInterval(() => {
+    if (!state.sim || document.hidden) return;
+    if (state.sim.playing) simRun(); else render();
+  }, 250);
+})();
+</script>
+</body>
+</html>

@@ -1355,7 +1355,7 @@ fn class_words(class: &str) -> &'static [&'static str] {
 
 /// Lowercase ASCII words of a name: "Kök Ö-lampa" → ["kok", "o", "lampa"].
 fn words_of(s: &str) -> Vec<String> {
-    enbygg_core::entity_id::slugify(s)
+    enbygg_ids::slugify(s)
         .split('_')
         .filter(|w| !w.is_empty())
         .map(str::to_string)

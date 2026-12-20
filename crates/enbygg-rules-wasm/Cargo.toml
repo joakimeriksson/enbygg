@@ -1,0 +1,24 @@
+[package]
+name = "enbygg-rules-wasm"
+description = "The enbygg rules engine and simulator for the browser: the playground and the tutorial"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+enbygg-rules.workspace = true
+enbygg-rules-dsl.workspace = true
+serde_json.workspace = true
+
+# Not the workspace lints: the memory protocol with the page needs `unsafe` (one small module),
+# so `unsafe_code` is "deny" here instead of "forbid", as in enbygg-plugin.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+unwrap_used = "warn"

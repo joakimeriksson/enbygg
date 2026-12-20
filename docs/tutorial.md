@@ -13,6 +13,10 @@ enbygg has two ways to write automations, and both run in the same engine:
 An easy rule is turned into Structured Text when it loads, so everything you learn about one
 applies to the other.
 
+**No enbygg yet?** Every example below also runs in the
+**[rules playground](https://joakimeriksson.github.io/enbygg/play/)**, in your browser, against a simulated house. The ▶ links open
+each one there.
+
 ---
 
 ## 1. Your first rule: a light that follows motion
@@ -42,6 +46,8 @@ Put the cursor on any word: the panel beside the editor explains it, with an exa
 cursor nowhere in particular, the panel lists the building blocks; click one to read about it.
 
 Press **Save and run** (or Ctrl/Cmd+S). The rule runs at once. No restart is needed.
+
+[▶ Try it in the playground](https://joakimeriksson.github.io/enbygg/play/#ex=motion)
 
 ## 2. Try it before it touches anything
 
@@ -73,7 +79,9 @@ when water in bathroom
   Swedish ones: *bathroom* finds *Badrum*, *attic* finds *Vind*. The same works for `motion in`,
   `smoke in`, `gas in` and `temperature in`.
 - `turns on` (`when fuktsensor badrum turns on`), `opens`, `closes` and `goes above 25` are
-  *events*. Nothing fires just because
+  *events*.
+
+[▶ Try it in the playground](https://joakimeriksson.github.io/enbygg/play/#ex=water) Nothing fires just because
   enbygg started and the sensor was already wet; it fires when enbygg sees the change happen.
 
 More conditions:
@@ -92,6 +100,8 @@ when front door opens and nobody home
   notify phone "Front door opened while nobody is home!"
 ```
 
+[▶ Try it in the playground](https://joakimeriksson.github.io/enbygg/play/#ex=away)
+
 ## 4. Times
 
 ```
@@ -107,6 +117,8 @@ at sunset
 - `at 06:45` acts at a time of day; add `on weekdays`, `on weekends` or a day name.
 - `at 40%` sets brightness; `warm` or `cold` sets the colour of white.
 - `for 30 min` turns it off again after 30 minutes.
+
+[▶ Try it in the playground](https://joakimeriksson.github.io/enbygg/play/#ex=morning)
 
 Sunrise and sunset need your location: set `latitude` and `longitude` in `enbygg.toml`.
 
@@ -157,6 +169,8 @@ What is going on:
   `PT` after `IN` turns FALSE.
 - `:=` assigns. `T#5m` is a duration of 5 minutes.
 
+[▶ Try it in the playground](https://joakimeriksson.github.io/enbygg/play/#ex=tof)
+
 ### How a PLC runs a program: the scan
 
 Each run of a program is a **scan**, and every scan has three steps, exactly as on a PLC:
@@ -206,13 +220,17 @@ count(CU := opened.Q, R := FALSE, PV := 1000);
 Try it: open the door in **Try it**, press **+1 min** twice, and the warning comes on; close and
 open it again and the count goes up by one each time.
 
-`NOTIFY('title', 'message')` and `CALL_SERVICE('light.turn_on', 'light.kitchen')` call services.
+[▶ Try it in the playground](https://joakimeriksson.github.io/enbygg/play/#ex=ton)
+
+`NOTIFY('phone', 'message')` (sends to `notify.phone`) and `CALL_SERVICE('light.turn_on', 'light.kitchen')` call services.
 Called on every scan they would fire every time, so guard them with an edge:
 
 ```
 leak(CLK := water);
-IF leak.Q THEN NOTIFY('Water', 'Water in the bathroom!'); END_IF;
+IF leak.Q THEN NOTIFY('phone', 'Water in the bathroom!'); END_IF;
 ```
+
+[▶ Try it in the playground](https://joakimeriksson.github.io/enbygg/play/#ex=leak)
 
 ## 8. Tasks, and why enbygg barely scans
 
@@ -226,6 +244,8 @@ CONFIGURATION home
   END_RESOURCE
 END_CONFIGURATION
 ```
+
+[▶ Try it in the playground](https://joakimeriksson.github.io/enbygg/play/#ex=evening)
 
 A cyclic task scans its programs on every tick: a 100 ms task scans 864,000 times a day, even
 though a home program acts maybe a few hundred times. enbygg skips the scans that would change
