@@ -68,6 +68,23 @@ struct Instance {
     /// Entity numbers of `code.inputs` and `code.outputs`.
     in_ids: Vec<u32>,
     out_ids: Vec<u32>,
+    /// Event-driven cyclic tasks (see [`EventMode`]):
+    /// how this instance is scheduled, decided when it is loaded;
+    mode: EventMode,
+    /// the time of its first cycle tick: ticks fall at `phase + k * interval`;
+    phase: i64,
+    /// slots left out of the rest check (timers' elapsed time);
+    volatile: Vec<bool>,
+    /// its variables before the current scan, to tell whether the scan changed anything;
+    snap: Vec<Value>,
+    /// whether the last scan changed nothing, so no tick needs to scan until an input, timer
+    /// or time of day says so;
+    resting: bool,
+    /// scans in a row that changed something, and what changed in the last of them;
+    restless: u32,
+    restless_what: Option<String>,
+    /// cycle ticks before `phase`, carried over online changes, for the savings shown.
+    ticks_before: u64,
 }
 
 struct UnitState {
@@ -81,6 +98,9 @@ struct UnitState {
     /// Entity numbers of `global_inputs` and `global_outputs`.
     gin_ids: Vec<u32>,
     gout_ids: Vec<u32>,
+    /// Globals left out of the rest check, and their values before the current scan.
+    gvolatile: Vec<bool>,
+    gsnap: Vec<Value>,
 }
 
 /// Summary of one program instance, for `automation.*` entities and monitoring.
@@ -120,6 +140,8 @@ pub struct Engine {
     singles: Vec<(usize, usize)>,
     /// Reused between runs, so a run does not allocate.
     due: Vec<(i64, usize, usize)>,
+    /// Monotonic µs of the latest run, for the savings shown in monitoring.
+    now: i64,
 }
 
 /// Entity states by number: each entity id is hashed once per change, not once per binding.
@@ -143,6 +165,76 @@ impl Entities {
     fn get(&self, id: u32) -> Option<&EntityValue> {
         self.values.get(id as usize)?.as_ref()
     }
+}
+
+impl Instance {
+    /// Whether an input change schedules this instance (on-change tasks, and cyclic tasks
+    /// that skip idle scans).
+    fn wakes_on_change(&self) -> bool {
+        matches!(self.spec.task.kind, TaskKind::OnChange) || self.mode != EventMode::Off
+    }
+
+    /// Cycle ticks since the program was first loaded: the scans a cyclic task would have run.
+    fn ticks(&self, now: i64) -> u64 {
+        match self.spec.task.kind {
+            TaskKind::Cyclic { interval } if interval > 0 && now >= self.phase => {
+                self.ticks_before + ((now - self.phase) / interval) as u64 + 1
+            }
+            _ => self.ticks_before,
+        }
+    }
+}
+
+/// The first cycle tick (`phase + k * interval`) at or after `t`.
+fn tick_at_or_after(phase: i64, interval: i64, t: i64) -> i64 {
+    if t <= phase || interval <= 0 {
+        return phase.max(t);
+    }
+    phase + (t - phase + interval - 1) / interval * interval
+}
+
+/// Slots whose change does not count against rest: the elapsed time `ET` of TON, TOF and TP,
+/// which moves on every scan while they run. Their deadlines are scheduled instead.
+fn volatile_slots(slots: &[SlotInfo]) -> Vec<bool> {
+    let paths: std::collections::HashSet<&str> = slots.iter().map(|s| s.path.as_str()).collect();
+    slots
+        .iter()
+        .map(|s| {
+            s.ty == Ty::Time
+                && s.path
+                    .strip_suffix(".ET")
+                    .is_some_and(|base| paths.contains(format!("{base}._START").as_str()))
+        })
+        .collect()
+}
+
+/// The first slot that differs between `before` and `after`, ignoring volatile ones.
+fn changed(before: &[Value], after: &[Value], volatile: &[bool]) -> Option<usize> {
+    before
+        .iter()
+        .zip(after)
+        .enumerate()
+        .find(|(i, (a, b))| a != b && !volatile.get(*i).copied().unwrap_or(false))
+        .map(|(i, _)| i)
+}
+
+/// The name to show for a variable that keeps changing: the first visible one that changed,
+/// or the one found.
+fn rest_name(
+    slots: &[SlotInfo],
+    before: &[Value],
+    after: &[Value],
+    volatile: &[bool],
+    found: usize,
+) -> String {
+    let visible = (0..slots.len().min(after.len())).find(|&i| {
+        slots[i].visible
+            && before.get(i) != after.get(i)
+            && !volatile.get(i).copied().unwrap_or(false)
+    });
+    slots
+        .get(visible.unwrap_or(found))
+        .map_or_else(String::new, |s| s.path.clone())
 }
 
 fn key(unit: &str, inst: &str) -> String {
@@ -188,6 +280,7 @@ impl Engine {
             let mut status = Status::Running;
             let mut last_out = vec![None; spec.code.outputs.len()];
             let (mut scans, mut overruns, mut last_action) = (0, 0, None);
+            let mut ticks_before = 0;
             match previous {
                 Some(p) => {
                     carry_over(&p.spec.code.slots, &p.slots, &spec.code.slots, &mut slots);
@@ -206,6 +299,7 @@ impl Engine {
                         }
                     }
                     (scans, overruns, last_action) = (p.scans, p.overruns, p.last_action);
+                    ticks_before = p.ticks(now);
                 }
                 None => {
                     for (i, s) in spec.code.slots.iter().enumerate() {
@@ -219,7 +313,20 @@ impl Engine {
                     }
                 }
             }
+            let mode = match spec.task.kind {
+                TaskKind::Cyclic { .. } if spec.code.event_blockers.is_empty() => spec.code.events,
+                _ => EventMode::Off,
+            };
+            let volatile = volatile_slots(&spec.code.slots);
             instances.push(Instance {
+                mode,
+                phase: now,
+                volatile,
+                snap: Vec::new(),
+                resting: false,
+                restless: 0,
+                restless_what: None,
+                ticks_before,
                 spec,
                 slots,
                 status,
@@ -261,7 +368,11 @@ impl Engine {
             instances,
             gin_ids: Vec::new(),
             gout_ids: Vec::new(),
+            gvolatile: Vec::new(),
+            gsnap: Vec::new(),
         };
+        let mut state = state;
+        state.gvolatile = volatile_slots(&state.global_info);
         self.units.push(state);
         self.units.sort_by(|a, b| a.name.cmp(&b.name));
         self.reindex();
@@ -309,6 +420,7 @@ impl Engine {
                     continue;
                 }
                 let at = match inst.spec.task.kind {
+                    TaskKind::Cyclic { .. } if inst.mode != EventMode::Off => inst.wake,
                     TaskKind::Cyclic { .. } => Some(inst.next_due),
                     TaskKind::OnChange => inst.wake,
                     TaskKind::Single { .. } => {
@@ -320,7 +432,7 @@ impl Engine {
                     self.deadlines.insert((t, ui, ii));
                     inst.deadline = Some(t);
                 }
-                if inst.dirty && matches!(inst.spec.task.kind, TaskKind::OnChange) {
+                if inst.dirty && inst.wakes_on_change() {
                     self.pending.push((ui, ii));
                 }
             }
@@ -369,7 +481,7 @@ impl Engine {
                 let inst = &mut self.units[ui].instances[ii];
                 if !inst.dirty {
                     inst.dirty = true;
-                    if matches!(inst.spec.task.kind, TaskKind::OnChange) {
+                    if inst.wakes_on_change() {
                         self.pending.push((ui, ii));
                     }
                 }
@@ -400,17 +512,36 @@ impl Engine {
     /// `wall_us` is the wall-clock time (µs since the Unix epoch), recorded as `last_triggered`.
     pub fn run(&mut self, now: i64, clock: WallClock, wall_us: i64) -> Vec<Command> {
         self.wall_us = wall_us;
+        self.now = now;
         let mut commands = Vec::new();
         // Event (SINGLE) tasks can be triggered by other programs' outputs: iterate a few rounds.
         let mut due = std::mem::take(&mut self.due);
         for round in 0..4 {
             due.clear();
-            for (ui, ii) in self.pending.drain(..) {
+            let pending = std::mem::take(&mut self.pending);
+            for &(ui, ii) in &pending {
                 let inst = &self.units[ui].instances[ii];
-                if inst.status == Status::Running {
-                    due.push((inst.spec.task.priority, ui, ii));
+                if inst.status != Status::Running {
+                    continue;
                 }
+                // Exact mode: an input change is seen on the next cycle tick, as a cyclic
+                // task would see it.
+                if inst.mode == EventMode::Exact
+                    && let TaskKind::Cyclic { interval } = inst.spec.task.kind
+                {
+                    // A program scans at most once per tick, as a cyclic task does.
+                    let from = inst.last_run.map_or(now, |l| now.max(l + 1));
+                    let tick = tick_at_or_after(inst.phase, interval, from);
+                    if tick > now {
+                        let at = inst.deadline.map_or(tick, |d| d.min(tick));
+                        self.set_deadline(ui, ii, Some(at));
+                        continue;
+                    }
+                }
+                due.push((inst.spec.task.priority, ui, ii));
             }
+            self.pending = pending;
+            self.pending.clear();
             if round == 0 {
                 while let Some(&(t, ui, ii)) = self.deadlines.first() {
                     if t > now {
@@ -419,6 +550,16 @@ impl Engine {
                     self.deadlines.pop_first();
                     let inst = &mut self.units[ui].instances[ii];
                     inst.deadline = None;
+                    // A late tick of a cyclic task that skips idle scans: count the missed
+                    // cycles as the cyclic task would.
+                    if let TaskKind::Cyclic { interval } = inst.spec.task.kind
+                        && inst.mode != EventMode::Off
+                        && interval > 0
+                        && t > i64::MIN
+                        && now - t >= interval
+                    {
+                        inst.overruns += ((now - t) / interval) as u64;
+                    }
                     due.push((inst.spec.task.priority, ui, ii));
                 }
             }
@@ -478,6 +619,20 @@ impl Engine {
         refresh_global_inputs(u, &self.entities);
         let inst = &mut u.instances[ii];
 
+        // Event-driven tasks: remember the variables, to tell afterwards whether the scan
+        // changed anything. Globals are compared for on-change tasks too, so programs that
+        // read a global another program wrote are woken.
+        let check_rest = inst.mode != EventMode::Off;
+        if check_rest {
+            inst.snap.clear();
+            inst.snap.extend_from_slice(&inst.slots);
+        }
+        let check_globals = (check_rest || inst.wakes_on_change()) && !u.globals.is_empty();
+        if check_globals {
+            u.gsnap.clear();
+            u.gsnap.extend_from_slice(&u.globals);
+        }
+
         // 2. Execute.
         let mut requests = Vec::new();
         let mut env = ScanEnv {
@@ -506,8 +661,88 @@ impl Engine {
             return;
         }
 
+        // Did the scan change anything? A scan that changed nothing would change nothing if it
+        // ran again with the same inputs, so the ticks until the next input change, timer or
+        // time of day can be skipped (`EventMode`).
+        let globals_changed =
+            check_globals && changed(&u.gsnap, &u.globals, &u.gvolatile).is_some();
+        let mut next_tick = Vec::new();
+        if globals_changed {
+            let me = (u.instances[ii].spec.task.priority, ii);
+            for (j, other) in u.instances.iter_mut().enumerate() {
+                if j == ii || other.status != Status::Running {
+                    continue;
+                }
+                // In exact mode a program that comes earlier in the cycle sees the change on
+                // the next tick, as it would in a cyclic task (it already had its turn).
+                if other.mode == EventMode::Exact
+                    && (other.spec.task.priority, j) < me
+                    && let TaskKind::Cyclic { interval } = other.spec.task.kind
+                {
+                    other.dirty = true;
+                    let tick = tick_at_or_after(other.phase, interval, now + 1);
+                    next_tick.push((j, other.deadline.map_or(tick, |d| d.min(tick))));
+                    continue;
+                }
+                if !other.dirty {
+                    other.dirty = true;
+                    if other.wakes_on_change() {
+                        self.pending.push((ui, j));
+                    }
+                }
+            }
+        }
+        for (j, at) in next_tick {
+            self.set_deadline(ui, j, Some(at));
+        }
+        let u = &mut self.units[ui];
+        let inst = &mut u.instances[ii];
+        if check_rest {
+            let what = if !requests.is_empty() {
+                Some("it calls a service on every scan".to_string())
+            } else if let Some(i) = changed(&inst.snap, &inst.slots, &inst.volatile) {
+                Some(format!(
+                    "`{}` changes on every scan",
+                    rest_name(&code.slots, &inst.snap, &inst.slots, &inst.volatile, i)
+                ))
+            } else if globals_changed {
+                Some("it changes a global variable on every scan".to_string())
+            } else {
+                None
+            };
+            inst.resting = what.is_none();
+            if inst.resting {
+                inst.restless = 0;
+                inst.restless_what = None;
+            } else {
+                inst.restless = inst.restless.saturating_add(1);
+                inst.restless_what = what;
+            }
+        }
+
         // Scheduling for the next cycle.
         match inst.spec.task.kind {
+            TaskKind::Cyclic { interval } if inst.mode != EventMode::Off => {
+                let tod = next_tod(&code.tod_wakes, clock.tod).map(|d| now + d);
+                let timer = match (wake, tod) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
+                };
+                inst.wake = match (inst.mode, inst.resting) {
+                    // At rest: sleep until a timer or time of day (an input change wakes it
+                    // through `set_entity`), on a cycle tick.
+                    (EventMode::Exact, true) => {
+                        timer.map(|t| tick_at_or_after(inst.phase, interval, t))
+                    }
+                    // Still changing: scan on the next tick, as the cyclic task would.
+                    (EventMode::Exact, false) => {
+                        Some(tick_at_or_after(inst.phase, interval, now + 1))
+                    }
+                    (_, true) => timer,
+                    // Fast: the cycle restarts at the event that woke the program.
+                    (_, false) => Some(timer.map_or(now + interval, |t| t.min(now + interval))),
+                };
+            }
             TaskKind::Cyclic { interval } => {
                 inst.next_due += interval;
                 if inst.next_due <= now {
@@ -565,6 +800,7 @@ impl Engine {
         out.extend(requests);
         let inst = &mut u.instances[ii];
         let next = match inst.spec.task.kind {
+            TaskKind::Cyclic { .. } if inst.mode != EventMode::Off => inst.wake,
             TaskKind::Cyclic { .. } => Some(inst.next_due),
             TaskKind::OnChange => inst.wake,
             TaskKind::Single { .. } => None,
@@ -615,7 +851,11 @@ impl Engine {
         };
         match kind {
             TaskKind::Cyclic { .. } => {
-                self.units[ui].instances[ii].next_due = i64::MIN;
+                let inst = &mut self.units[ui].instances[ii];
+                if inst.mode == EventMode::Off {
+                    inst.next_due = i64::MIN;
+                }
+                inst.dirty = true;
                 self.set_deadline(ui, ii, Some(i64::MIN));
             }
             _ => {
@@ -644,6 +884,12 @@ impl Engine {
             }
         }
         out
+    }
+
+    /// [`Engine::monitor`] as of `now` (monotonic µs), for a simulation's own clock.
+    pub fn monitor_at(&mut self, now: i64) -> Json {
+        self.now = now;
+        self.monitor()
     }
 
     /// Live values of every visible variable, like a PLC IDE's online view.
@@ -693,6 +939,7 @@ impl Engine {
                         "status": status,
                         "scans": i.scans,
                         "overruns": i.overruns,
+                        "events": events_json(i, self.now),
                         "inputs": i.spec.code.inputs.iter().map(|b| json!({"var": b.var, "entity": b.entity})).collect::<Vec<_>>(),
                         "outputs": i.spec.code.outputs.iter().map(|b| json!({"var": b.var, "entity": b.entity})).collect::<Vec<_>>(),
                         "vars": vars,
@@ -822,7 +1069,7 @@ impl Engine {
         for ii in touched {
             let i = &mut self.units[ui].instances[ii];
             i.dirty = true;
-            if matches!(i.spec.task.kind, TaskKind::OnChange) && i.status == Status::Running {
+            if i.wakes_on_change() && i.status == Status::Running {
                 self.pending.push((ui, ii));
             }
         }
@@ -835,6 +1082,22 @@ impl Engine {
             .find(|i| i.key == key_)
             .map(|i| i.status)
     }
+}
+
+/// How a cyclic program is scheduled, and what skipping idle scans has saved.
+fn events_json(i: &Instance, now: i64) -> Json {
+    if !matches!(i.spec.task.kind, TaskKind::Cyclic { .. }) {
+        return Json::Null;
+    }
+    let ticks = i.ticks(now);
+    json!({
+        "mode": i.mode.name(),
+        "requested": i.spec.code.events.name(),
+        "blockers": i.spec.code.event_blockers,
+        "resting": i.resting,
+        "cyclic_scans": ticks,
+        "restless": if i.restless >= 3 { i.restless_what.clone() } else { None },
+    })
 }
 
 fn task_json(t: &TaskSpec) -> Json {

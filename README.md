@@ -56,8 +56,23 @@ suggest fixes; a broken file leaves the previous version running. The first star
 that use the demo's entities.
 
 The **PLC** page in the sidebar manages them: every program's live values inline in its logic,
-timers counting down, online writes, start/stop/run once, and an editor that checks as you type
-and runs the file as soon as you save it.
+timers counting down, online writes, start/stop/run once, and an editor with syntax highlighting
+that checks as you type, explains the word under the cursor, and runs the file as soon as you save
+it. New files start from templates filled in with your own devices. The **Try it** tab runs a file
+against simulated devices on a clock of its own (1×, 10×, 60×), so you can flip inputs and watch
+what the program would do without touching anything real.
+
+**New to this? Start with the [tutorial](docs/tutorial.md)**: from a first rule to a PLC program
+with timers, edges and counters.
+
+**Cyclic PLC programs run event-driven.** A program on a 100 ms task would scan 864,000 times a
+day; enbygg skips the scans that would change nothing and wakes the program only when an input
+changes, a timer falls due or a watched time of day arrives, always on the task's own ticks. The
+calls it makes are identical to scanning every cycle, which the tests check against the cyclic
+semantics; in a simulated day the scans drop by 99.92 %
+([how and why](docs/design.md#cyclic-plc-programs-run-event-driven-with-identical-results)).
+Programs that can't be converted (they read a timer's `ET`, or never come to rest) keep scanning
+every cycle, and the PLC page says why.
 
 ## History and graphs
 

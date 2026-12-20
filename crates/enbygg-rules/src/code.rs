@@ -341,6 +341,47 @@ pub struct ProgramCode {
     /// Times of day (µs since midnight) the program compares `NOW_TOD()` with: an on-change
     /// task runs at each of them.
     pub tod_wakes: Vec<i64>,
+    /// Why a cyclic task must scan this program on every cycle instead of skipping the scans
+    /// that would change nothing, e.g. `line 12: reads a timer's elapsed time (ET)`. Empty
+    /// when it can run event-driven.
+    pub event_blockers: Vec<String>,
+    /// The mode chosen for this program: its `{events '...'}` pragma or the default.
+    pub events: EventMode,
+}
+
+/// How a cyclic task schedules a program that can come to rest (see `docs/design.md`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EventMode {
+    /// Scan on every cycle, as IEC 61131-3 describes.
+    Off,
+    /// Skip the cycles whose scan would change nothing. The program still scans on the task's
+    /// own cycle ticks, so it sees inputs exactly when the cyclic task would and its outputs
+    /// are identical; only the idle scans are left out.
+    #[default]
+    Exact,
+    /// Like `Exact`, but an input change or due timer scans at once instead of on the next
+    /// tick, and the cycle restarts from there. Reacts faster than the cycle, and sees pulses
+    /// shorter than it.
+    Fast,
+}
+
+impl EventMode {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.to_ascii_lowercase().as_str() {
+            "off" | "cyclic" | "none" => Some(Self::Off),
+            "exact" | "on" | "auto" => Some(Self::Exact),
+            "fast" => Some(Self::Fast),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Exact => "exact",
+            Self::Fast => "fast",
+        }
+    }
 }
 
 /// A program instance within a unit.

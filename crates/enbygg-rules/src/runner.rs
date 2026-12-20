@@ -44,13 +44,39 @@ enum Msg {
 }
 
 enum Manage {
-    Read { file: String },
-    Check { file: String, source: String },
-    Save { file: String, source: String },
-    Delete { file: String },
-    Write { path: String, value: Json },
-    Enable { key: String, enabled: bool },
-    Trigger { key: String },
+    Read {
+        file: String,
+    },
+    Check {
+        file: String,
+        source: String,
+    },
+    Save {
+        file: String,
+        source: String,
+    },
+    Delete {
+        file: String,
+    },
+    Write {
+        path: String,
+        value: Json,
+    },
+    Enable {
+        key: String,
+        enabled: bool,
+    },
+    Trigger {
+        key: String,
+    },
+    /// Run a source (saved or not) against simulated devices; nothing real is touched.
+    Simulate {
+        file: String,
+        source: String,
+        inputs: Vec<crate::sim::SimInput>,
+        until_ms: i64,
+        start_ms: Option<i64>,
+    },
 }
 
 /// The most recent things the rules did, newest last, for the PLC manager.
@@ -198,7 +224,7 @@ fn register_services(hass: &Hass, tx: &mpsc::UnboundedSender<Msg>, keys: &Keys) 
         );
     }
     for service in [
-        "read", "check", "save", "delete", "write", "enable", "trigger",
+        "read", "check", "save", "delete", "write", "enable", "trigger", "simulate",
     ] {
         let tx = tx.clone();
         hass.register_service(
@@ -275,6 +301,30 @@ fn manage_request(service: &str, data: &enbygg_core::ServiceData) -> Result<Mana
         },
         "trigger" => Manage::Trigger {
             key: text("program")?,
+        },
+        "simulate" => Manage::Simulate {
+            file: text("file")?,
+            source: text("source")?,
+            inputs: data
+                .get("inputs")
+                .and_then(Json::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|i| {
+                            Some(crate::sim::SimInput {
+                                t: i.get("t")?.as_i64()? * 1000,
+                                entity: i.get("entity")?.as_str()?.to_string(),
+                                state: match i.get("state")? {
+                                    Json::String(s) => s.clone(),
+                                    other => other.to_string(),
+                                },
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+            until_ms: data.get("until").and_then(Json::as_i64).unwrap_or(60_000),
+            start_ms: data.get("start_tod").and_then(Json::as_i64),
         },
         _ => return Err(format!("unknown request {service}")),
     })
@@ -453,6 +503,70 @@ impl Runner {
                             Err(e) => json!({"ok": false, "error": error_json(&e)}),
                         },
                     )
+                });
+                (r, false)
+            }
+            Manage::Simulate {
+                file,
+                source,
+                inputs,
+                until_ms,
+                start_ms,
+            } => {
+                let r = self.file_path(&file).and_then(|p| {
+                    let compiler = self
+                        .compiler_for(&p)
+                        .ok_or_else(|| format!("{file}: not a .rules or .st file"))?;
+                    let world = self.world();
+                    let (unit, _) = compiler
+                        .compile(&source, &world, &self.config.options)
+                        .map_err(|e| format!("line {}: {}", e.line, e.message))?;
+                    let (ins, outs) = crate::sim::bound_entities(&unit);
+                    let states = self.hass.states();
+                    let mut initial = std::collections::BTreeMap::new();
+                    for id in ins.iter().chain(&outs) {
+                        if let Some(s) = states.get(id) {
+                            initial.insert(id.clone(), entity_value(&s));
+                        }
+                    }
+                    let (clock, _) = self.wall();
+                    let setup = crate::sim::SimSetup {
+                        start_tod: start_ms.map_or(clock.tod, |ms| ms * 1000),
+                        weekday: clock.weekday,
+                        initial,
+                        inputs,
+                        until: until_ms.saturating_mul(1000),
+                    };
+                    let names: Map<String, Json> = ins
+                        .iter()
+                        .chain(&outs)
+                        .map(|id| {
+                            let name = states
+                                .get(id)
+                                .and_then(|s| {
+                                    s.attributes
+                                        .get("friendly_name")
+                                        .and_then(Json::as_str)
+                                        .map(str::to_string)
+                                })
+                                .unwrap_or_else(|| id.clone());
+                            (id.clone(), json!(name))
+                        })
+                        .collect();
+                    let start = setup.start_tod / 1000;
+                    let mut out = crate::sim::simulate(unit, &setup).to_json();
+                    out["inputs"] = json!(ins);
+                    out["outputs"] = json!(outs);
+                    out["names"] = Json::Object(names);
+                    out["initial"] = json!(
+                        setup
+                            .initial
+                            .iter()
+                            .map(|(k, v)| (k.clone(), json!(v.state)))
+                            .collect::<Map<String, Json>>()
+                    );
+                    out["start_tod"] = json!(start);
+                    Ok(out)
                 });
                 (r, false)
             }

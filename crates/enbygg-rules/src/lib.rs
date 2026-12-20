@@ -11,6 +11,7 @@ pub mod code;
 pub mod compile;
 pub mod engine;
 pub mod runner;
+pub mod sim;
 pub mod st;
 pub mod value;
 pub mod vm;

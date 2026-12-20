@@ -19,6 +19,7 @@
     --fault: #B3261E;
     --fault-soft: rgba(179, 38, 30, 0.09);
     --code: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    --hl-kw: #9E3A0E; --hl-type: #2B5F8A; --hl-fb: #7A3E9D; --hl-lit: #3D7A2A; --hl-com: #868D93; --hl-prag: #9A5B0C;
     color-scheme: light dark;
   }
   @media (prefers-color-scheme: dark) {
@@ -34,6 +35,7 @@
       --off: #2B3136;
       --fault: #F07A6E;
       --fault-soft: rgba(240, 122, 110, 0.12);
+      --hl-kw: #EC8A55; --hl-type: #84B4DE; --hl-fb: #C9A0E8; --hl-lit: #A2CD7E; --hl-com: #7F878D; --hl-prag: #E2B566;
     }
   }
   * { box-sizing: border-box; }
@@ -97,6 +99,10 @@
   .ptitle { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
   .ptitle h3 { margin: 0; font-size: 17px; }
   .ptitle .meta { color: var(--muted); font-size: 13px; }
+  .events { margin: 0 0 12px; padding-left: 10px; border-left: 3px solid var(--run); color: var(--muted); font-size: 13px; line-height: 1.5; }
+  .events b { color: var(--ink); font-weight: 600; }
+  .events.cyc { border-left-color: var(--hair); }
+  .events code { font-family: var(--code); font-size: 12px; }
   .ptitle .acts { margin-left: auto; display: flex; gap: 6px; }
   .fault { color: var(--fault); margin: 8px 0 0; font-size: 14px; }
   .said { font-family: var(--code); font-size: 13.5px; white-space: pre-wrap; margin: 12px 0 0; padding: 10px 12px; border-radius: 6px; background: var(--paper); }
@@ -148,10 +154,59 @@
 
   /* Source editor. */
   .editor { display: grid; grid-template-columns: auto 1fr; border: 1px solid var(--hair); border-radius: 8px; background: var(--sheet); overflow: hidden; }
-  .gutter, .editor textarea { font-family: var(--code); font-size: 13.5px; line-height: 1.6; padding: 12px 10px; margin: 0; }
+  .edwrap { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 16px; align-items: start; }
+  @media (max-width: 1050px) { .edwrap { grid-template-columns: minmax(0, 1fr); } }
+  .gutter, .editor textarea, .editor .hl { font-family: var(--code); font-size: 13.5px; line-height: 1.6; padding: 12px 10px; margin: 0; tab-size: 2; }
   .gutter { color: var(--muted); text-align: right; user-select: none; border-right: 1px solid var(--hair); overflow: hidden; white-space: pre; min-width: 44px; }
   .gutter b { color: var(--fault); }
-  .editor textarea { border: 0; outline: 0; resize: vertical; min-height: 420px; background: transparent; white-space: pre; overflow: auto; tab-size: 2; }
+  .editor .code { display: grid; min-width: 0; }
+  .editor .code > * { grid-area: 1 / 1; }
+  .editor .hl { white-space: pre; overflow: hidden; pointer-events: none; color: var(--ink); }
+  .editor textarea { border: 0; outline: 0; resize: vertical; min-height: 420px; background: transparent; white-space: pre; overflow: auto; color: transparent; caret-color: var(--ink); }
+  .editor textarea::selection { background: var(--rust-soft); color: transparent; }
+  .t-kw { color: var(--hl-kw); font-weight: 600; }
+  .t-type { color: var(--hl-type); }
+  .t-fb { color: var(--hl-fb); font-weight: 600; }
+  .t-lit { color: var(--hl-lit); }
+  .t-com { color: var(--hl-com); font-style: italic; }
+  .t-prag { color: var(--hl-prag); }
+  .t-op { color: var(--hl-kw); }
+  .help { border: 1px solid var(--hair); border-radius: 8px; background: var(--sheet); padding: 14px 16px; font-size: 14px; line-height: 1.5; position: sticky; top: 16px; }
+  .help h4 { margin: 0 0 6px; font-size: 15px; }
+  .help p { margin: 0 0 10px; }
+  .help .hint { color: var(--muted); font-size: 13px; margin-top: 10px; }
+  .help pre.ex { font-family: var(--code); font-size: 12.5px; background: var(--paper); border-radius: 6px; padding: 8px 10px; overflow: auto; margin: 0 0 10px; white-space: pre; }
+  .help .blocks { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip { border: 1px solid var(--hair); background: var(--paper); border-radius: 999px; padding: 3px 10px; font-size: 13px; cursor: pointer; font-family: var(--code); }
+  .chip:hover, .chip:focus-visible { border-color: var(--rust); }
+  .sim .simnote { margin: 0 0 12px; max-width: 760px; }
+  .simbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 14px; }
+  .simbar .tabs { margin-left: 0; }
+  .simgrid > .group { margin-top: 0; }
+  .simclock { font-family: var(--code); font-size: 13px; color: var(--muted); margin-left: auto; }
+  .simerr { color: var(--fault); font-size: 14px; min-height: 0; margin-bottom: 8px; }
+  .simgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
+  @media (max-width: 760px) { .simgrid { grid-template-columns: 1fr; } }
+  .simrow { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 7px 0; border-bottom: 1px solid var(--hair); }
+  .simrow .nm { font-weight: 600; font-size: 14px; }
+  .simrow .id { font-size: 12.5px; color: var(--muted); font-family: var(--code); }
+  .simval { display: flex; gap: 6px; }
+  .simval input { border: 1px solid var(--hair); border-radius: 6px; padding: 4px 6px; background: var(--paper); font-family: var(--code); }
+  .lamp { font-family: var(--code); font-size: 12.5px; padding: 2px 10px; border-radius: 999px; background: var(--off); color: var(--muted); }
+  .lamp.on { background: var(--rust); color: #fff; }
+  .simtl { border-top: 1px solid var(--hair); }
+  .lane { display: grid; grid-template-columns: 180px 1fr; gap: 10px; align-items: center; min-height: 28px; border-bottom: 1px solid var(--hair); font-size: 13px; }
+  .lane .ln { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+  .lane.out .ln { color: var(--ink); font-weight: 600; }
+  .lane .track { position: relative; height: 18px; }
+  .lane .bar { position: absolute; top: 3px; height: 12px; background: var(--hl-type); border-radius: 3px; }
+  .lane.out .bar { background: var(--rust); }
+  .lane .mark { position: absolute; top: 0; font-family: var(--code); font-size: 11.5px; padding-left: 3px; border-left: 1px solid var(--hair); white-space: nowrap; }
+  .lane .nowline { position: absolute; top: -5px; bottom: -5px; width: 1px; background: var(--ink); opacity: 0.4; }
+  .lane.axis { border-bottom: 0; color: var(--muted); font-family: var(--code); font-size: 11.5px; }
+  .lane.axis .track { display: flex; justify-content: space-between; }
+  @media (max-width: 640px) { .lane { grid-template-columns: 96px 1fr; } }
+  .link { border: 0; background: none; padding: 0; color: var(--rust); cursor: pointer; text-decoration: underline; font-size: 13px; }
   .check { margin: 10px 0; min-height: 24px; font-size: 14px; }
   .check.ok { color: var(--run); }
   .check.bad { color: var(--fault); }
@@ -186,6 +241,7 @@
         <option value="rules">Easy rules (.rules)</option>
         <option value="st">Structured Text (.st)</option>
       </select>
+      <select id="newstart" aria-label="Start from"></select>
       <div class="row">
         <button class="btn primary" type="submit">Create</button>
         <button class="btn" type="button" id="newcancel">Cancel</button>
@@ -213,6 +269,7 @@ const state = {
   lastActions: {},    // program key → last_action, to notice new firings
   flash: new Set(),
   open: new Set(),    // programs whose "how it runs" is open
+  help: null,         // the help shown beside the editor
 };
 
 // Sign-in: the HA frontend's tokens, same origin (as on the Graphs page).
@@ -257,7 +314,7 @@ async function loadEntities() {
   if (!r.ok) return;
   const m = {};
   for (const s of await r.json()) {
-    m[s.entity_id] = { name: s.attributes.friendly_name || s.entity_id, state: s.state, unit: s.attributes.unit_of_measurement || "" };
+    m[s.entity_id] = { name: s.attributes.friendly_name || s.entity_id, state: s.state, unit: s.attributes.unit_of_measurement || "", dc: s.attributes.device_class || "" };
   }
   state.ents = m;
 }
@@ -288,6 +345,27 @@ function taskText(t) {
   if (t.kind === "single") return "runs on its event";
   const ms = t.interval_ms;
   return ms >= 1000 ? `every ${+(ms / 1000).toFixed(2)} s` : `every ${ms} ms`;
+}
+// How a cyclic program is scheduled: event-driven (skipping the scans that would change
+// nothing) or on every cycle, and why.
+function eventsHtml(inst) {
+  const ev = inst.events;
+  if (!ev) return "";
+  const n = (x) => Number(x).toLocaleString(lang);
+  if (ev.mode === "off") {
+    const why = ev.blockers && ev.blockers.length
+      ? `it can't skip idle scans: ${ev.blockers.map(esc).join("; ")}.`
+      : `<code>{events 'off'}</code> asks for that.`;
+    return `<p class="events cyc">Scans on every cycle: ${why}</p>`;
+  }
+  const total = Math.max(ev.cyclic_scans, inst.scans, 1);
+  const saved = 100 * (1 - inst.scans / total);
+  const pct = saved >= 99.95 ? saved.toFixed(2) : saved >= 10 ? saved.toFixed(1) : saved.toFixed(0);
+  const how = ev.mode === "fast" ? "Event-driven, reacting at once" : "Event-driven";
+  const now = ev.restless
+    ? `Scanning every cycle for now: ${esc(ev.restless)}.`
+    : ev.resting ? "Resting until an input, timer or time of day changes." : "";
+  return `<p class="events"><b>${how}:</b> ${n(inst.scans)} scan${inst.scans === 1 ? "" : "s"} instead of ${n(total)} (${pct} % fewer), same results as scanning every cycle. ${now}</p>`;
 }
 const kindOf = (file) => (file.endsWith(".st") ? "Structured Text" : "Easy rules");
 function statusOf(i) {
@@ -462,6 +540,7 @@ function programHtml(file, inst, unit) {
       <span class="acts">${startStop}<button class="btn" data-act="trigger" data-key="${esc(inst.key)}" type="button" ${st === "running" ? "" : "disabled"}>Run once</button></span>
     </div>
     ${fault}
+    ${eventsHtml(inst)}
     ${words ? `<pre class="said">${esc(words)}</pre>` : ""}
     <div class="cols">
       <div>
@@ -527,6 +606,7 @@ function renderMain() {
     <div class="tabs" role="group" aria-label="View">
       <button type="button" data-tab="online" aria-pressed="${state.tab === "online"}">Online</button>
       <button type="button" data-tab="source" aria-pressed="${state.tab === "source"}">Source</button>
+      <button type="button" data-tab="sim" aria-pressed="${state.tab === "sim"}">Try it</button>
     </div></div>`;
   const err = f.error ? `<div class="fileerr">This file has an error, so its last good version is still running. ${esc(f.error)}. <a href="#" data-goto="${esc(lineOf(f.error))}">Show in the source</a></div>` : "";
   if (state.tab === "online") {
@@ -534,8 +614,18 @@ function renderMain() {
       ? unit.instances.map((i) => programHtml(file, i, unit)).join("")
       : `<p class="empty">Nothing is running from this file.${f.error ? "" : " It has no programs yet: add one in the source."}</p>`;
     main.innerHTML = head + err + body + activityHtml(file);
+  } else if (state.tab === "sim") {
+    if (!$("sim") || main.dataset.file !== file + "#sim") {
+      if (!state.sim || state.sim.file !== file) simReset();
+      simShell(head);
+      main.dataset.file = file + "#sim";
+      simRun();
+    } else {
+      main.querySelector(".head").outerHTML = head;
+    }
   } else {
     if (!main.querySelector("textarea") || main.dataset.file !== file) {
+      if (state.draft && state.draft.file !== file) state.draft = null;
       main.innerHTML = head + `<div id="srcbox"></div>`;
       main.dataset.file = file;
       renderEditor();
@@ -555,7 +645,10 @@ function renderEditor() {
   }
   const d = state.draft;
   box.innerHTML = `
-    <div class="editor"><div class="gutter" id="gutter"></div><textarea id="src" spellcheck="false" aria-label="Source of ${esc(file)}"></textarea></div>
+    <div class="edwrap">
+      <div class="editor"><div class="gutter" id="gutter"></div><div class="code"><pre class="hl" id="hl" aria-hidden="true"></pre><textarea id="src" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Source of ${esc(file)}"></textarea></div></div>
+      <aside class="help" id="help" aria-live="polite"></aside>
+    </div>
     <div class="check" id="check" aria-live="polite"></div>
     <div class="bar2">
       <button class="btn primary" id="save" type="button">Save and run</button>
@@ -568,7 +661,12 @@ function renderEditor() {
   const ta = $("src");
   ta.value = d.text;
   ta.addEventListener("input", () => { d.text = ta.value; d.check = null; updateEditor(); scheduleCheck(); });
-  ta.addEventListener("scroll", () => { $("gutter").scrollTop = ta.scrollTop; });
+  ta.addEventListener("scroll", syncScroll);
+  const caret = () => showHelp(helpFor(file, ta.value, ta.selectionStart));
+  ta.addEventListener("click", caret);
+  ta.addEventListener("keyup", (e) => { if (e.key.startsWith("Arrow") || e.key === "Home" || e.key === "End" || e.key.length === 1) caret(); });
+  state.help = null;
+  showHelp(null);
   ta.addEventListener("keydown", (e) => {
     if (e.key === "Tab" && !e.shiftKey) {
       e.preventDefault();
@@ -595,7 +693,8 @@ function updateEditor() {
   let g = "";
   for (let k = 1; k <= n; k++) g += (k === errLine ? `<b>${k}</b>` : k) + "\n";
   $("gutter").innerHTML = g;
-  $("gutter").scrollTop = $("src").scrollTop;
+  $("hl").innerHTML = (d.file.endsWith(".st") ? highlightSt : highlightRules)(d.text) + "\n";
+  syncScroll();
   const changed = d.text !== (state.source[d.file] ?? "");
   const c = $("check");
   if (!d.check) { c.className = "check"; c.textContent = "Checking…"; }
@@ -622,6 +721,35 @@ function updateEditor() {
   const sv = $("stview");
   if (sv) sv.innerHTML = state.showSt && d.check?.ok && d.check.structured_text
     ? `<h4 style="margin:0;font-size:13px;color:var(--muted)">What the rules run as, in Structured Text</h4><pre>${esc(d.check.structured_text)}</pre>` : "";
+}
+
+function syncScroll() {
+  const ta = $("src");
+  if (!ta) return;
+  $("gutter").scrollTop = ta.scrollTop;
+  $("hl").scrollTop = ta.scrollTop;
+  $("hl").scrollLeft = ta.scrollLeft;
+}
+
+function showHelp(h) {
+  const box = $("help");
+  if (!box || !state.draft) return;
+  if (h === state.help && box.innerHTML) return;
+  state.help = h;
+  box.innerHTML = helpHtml(state.draft.file, h);
+}
+
+// Insert text at the cursor, as if typed (so undo works where the browser supports it).
+function insertAtCursor(text) {
+  const ta = $("src");
+  if (!ta) return;
+  ta.focus();
+  const before = ta.value.slice(0, ta.selectionStart);
+  const pre = before && !before.endsWith("\n") ? "\n" : "";
+  if (!document.execCommand || !document.execCommand("insertText", false, pre + text)) {
+    ta.setRangeText(pre + text, ta.selectionStart, ta.selectionEnd, "end");
+  }
+  ta.dispatchEvent(new Event("input"));
 }
 
 function goto(line, col) {
@@ -733,11 +861,395 @@ async function write(path, value) {
   } catch (e) { toast(e.message); return e.message; }
 }
 
+// ---------------------------------------------------------------------------------------------
+// Editor help: syntax highlighting, and an explanation of the word under the cursor.
+
+const ST_KW = new Set(("PROGRAM END_PROGRAM FUNCTION END_FUNCTION FUNCTION_BLOCK END_FUNCTION_BLOCK VAR VAR_INPUT VAR_OUTPUT " +
+  "VAR_IN_OUT VAR_GLOBAL VAR_EXTERNAL VAR_TEMP END_VAR RETAIN CONSTANT IF THEN ELSIF ELSE END_IF CASE OF END_CASE FOR TO BY DO " +
+  "END_FOR WHILE END_WHILE REPEAT UNTIL END_REPEAT RETURN EXIT CONFIGURATION END_CONFIGURATION RESOURCE END_RESOURCE TASK WITH ON " +
+  "AND OR XOR NOT MOD ARRAY").split(" "));
+const ST_TYPES = new Set("BOOL BYTE WORD DWORD LWORD SINT INT DINT LINT USINT UINT UDINT ULINT REAL LREAL TIME TOD TIME_OF_DAY DATE STRING".split(" "));
+const ST_FBS = new Set("TON TOF TP R_TRIG F_TRIG SR RS CTU CTD CTUD".split(" "));
+const ST_FNS = new Set(("NOW_TOD WEEKDAY NOTIFY CALL_SERVICE ABS SQRT MIN MAX LIMIT SEL MUX CONCAT LEN LEFT RIGHT MID FIND REPLACE " +
+  "INSERT DELETE TRUNC ROUND RISING").split(" "));
+const RULE_KW = new Set("rule when while at every unless".split(" "));
+const RULE_COND = new Set(("is are and or not above below over under goes rises opens closes turns changes becomes has have been " +
+  "was in nobody someone somebody anyone everyone noone home away sun down up sunset sunrise before after between dark daylight " +
+  "motion movement presence occupancy water leak moisture smoke gas fire detected open closed locked unlocked").split(" "));
+const RULE_ACT = new Set("on off toggle keep for notify warm cold neutral set to wait lock unlock".split(" "));
+const RULE_TIME = /^(on weekdays|on weekends|weekdays|weekends|mondays?|tuesdays?|wednesdays?|thursdays?|fridays?|saturdays?|sundays?)$/i;
+
+function span(cls, text) { return `<span class="t-${cls}">${esc(text)}</span>`; }
+
+function highlightSt(src) {
+  const re = /\(\*[\s\S]*?(?:\*\)|$)|\/\/[^\n]*|\{[^}\n]*\}?|'(?:[^'\n$]|\$.)*'?|\b(?:T|TIME|TOD|TIME_OF_DAY|D|DATE|DT)#[\w:.\-]+|\b16#[0-9A-Fa-f_]+|\b\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?\b|[A-Za-z_]\w*|:=|=>|[^\w\s]+|\s+/gy;
+  let out = "", m;
+  re.lastIndex = 0;
+  while (re.lastIndex < src.length && (m = re.exec(src))) {
+    const t = m[0];
+    if (t.startsWith("(*") || t.startsWith("//")) out += span("com", t);
+    else if (t.startsWith("{")) out += span("prag", t);
+    else if (t.startsWith("'") || /^\d|#/.test(t)) out += span("lit", t);
+    else if (/^[A-Za-z_]/.test(t)) {
+      const u = t.toUpperCase();
+      out += u === "TRUE" || u === "FALSE" ? span("lit", t)
+        : ST_KW.has(u) ? span("kw", t)
+        : ST_TYPES.has(u) ? span("type", t)
+        : ST_FBS.has(u) || ST_FNS.has(u) ? span("fb", t)
+        : esc(t);
+    } else out += t === ":=" || t === "=>" ? span("op", t) : esc(t);
+  }
+  return out + esc(src.slice(re.lastIndex));
+}
+
+function highlightRules(src) {
+  return src.split("\n").map((line) => {
+    const re = /#[^\n]*|"[^"\n]*"?|\b\d{1,2}:\d{2}\b|\b\d+(?:\.\d+)?\s*(?:%|ms|s|secs?|seconds?|mins?|minutes?|h|hrs?|hours?|days?|k|kelvin|°c|w|kw|lx|lux)?(?![\w])|[A-Za-zÀ-ÿ_][\wÀ-ÿ]*|[^\w\s]+|\s+/gy;
+    let out = "", m, first = true;
+    while (re.lastIndex < line.length && (m = re.exec(line))) {
+      const t = m[0], w = t.toLowerCase();
+      if (t.startsWith("#")) out += span("com", t);
+      else if (t.startsWith('"')) out += span("lit", t);
+      else if (/^\d/.test(t)) out += span("lit", t);
+      else if (/^[A-Za-zÀ-ÿ_]/.test(t)) {
+        out += (first && RULE_KW.has(w)) || (w === "rule" || w === "when" || w === "while") ? span("kw", t)
+          : RULE_TIME.test(t) ? span("lit", t)
+          : RULE_ACT.has(w) ? span("fb", t)
+          : RULE_COND.has(w) ? span("type", t)
+          : esc(t);
+      } else out += esc(t);
+      if (!/^\s+$/.test(t)) first = false;
+    }
+    return out + esc(line.slice(re.lastIndex));
+  }).join("\n");
+}
+
+// What each word means. `ex` is a short example; `ins` (if set) is what "Insert" adds.
+const HELP_ST = {
+  PROGRAM: { t: "PROGRAM … END_PROGRAM", d: "A program: the thing that runs. Its variables keep their values from one scan to the next, so timers and counters carry on.", ex: "PROGRAM Hallway\nVAR\n  hold : TOF;\nEND_VAR\n(* logic here *)\nEND_PROGRAM" },
+  VAR_INPUT: { t: "VAR_INPUT", d: "Values the program reads. Tie one to a device with {entity '…'}: it is read at the start of every scan, so the whole scan sees one consistent snapshot.", ex: "VAR_INPUT\n  motion : BOOL; {entity 'binary_sensor.hallway_motion'}\nEND_VAR" },
+  VAR_OUTPUT: { t: "VAR_OUTPUT", d: "Values the program sets. Tied to a device with {entity '…'}, a change is sent to the device after the scan: TRUE turns a light or switch on, FALSE off.", ex: "VAR_OUTPUT\n  lamp : BOOL; {entity 'light.hallway'}\nEND_VAR" },
+  VAR: { t: "VAR", d: "The program's own variables: memory that survives between scans. Timers and counters are declared here too.", ex: "VAR\n  hold  : TOF;\n  count : INT;\nEND_VAR" },
+  VAR_GLOBAL: { t: "VAR_GLOBAL", d: "Variables shared by every program in the file. A program uses one by listing it under VAR_EXTERNAL." },
+  VAR_EXTERNAL: { t: "VAR_EXTERNAL", d: "Uses a VAR_GLOBAL from this file inside a program." },
+  END_VAR: { t: "END_VAR", d: "Ends a block of variable declarations." },
+  RETAIN: { t: "RETAIN", d: "Keeps the variable's value when enbygg restarts (VAR RETAIN … END_VAR)." },
+  IF: { t: "IF … THEN … ELSIF … ELSE … END_IF", d: "Does something only when a condition is TRUE.", ex: "IF humidity > 70.0 THEN\n  wet := TRUE;\nELSIF humidity < 60.0 THEN\n  wet := FALSE;\nEND_IF;", ins: "IF  THEN\n  \nEND_IF;\n" },
+  CASE: { t: "CASE … OF … END_CASE", d: "Picks one branch by a number.", ex: "CASE step OF\n  0: lamp := FALSE;\n  1: lamp := TRUE;\nELSE\n  step := 0;\nEND_CASE;" },
+  FOR: { t: "FOR … TO … DO … END_FOR", d: "Repeats with a counter. The whole loop runs within one scan.", ex: "FOR i := 1 TO 10 DO\n  total := total + i;\nEND_FOR;" },
+  WHILE: { t: "WHILE … DO … END_WHILE", d: "Repeats while a condition holds, within one scan. To wait for something over time, use a timer instead." },
+  REPEAT: { t: "REPEAT … UNTIL … END_REPEAT", d: "Repeats until a condition holds, within one scan." },
+  AND: { t: "AND", d: "TRUE when both sides are TRUE." }, OR: { t: "OR", d: "TRUE when either side is TRUE." },
+  XOR: { t: "XOR", d: "TRUE when exactly one side is TRUE." }, NOT: { t: "NOT", d: "Flips TRUE and FALSE." },
+  MOD: { t: "MOD", d: "The remainder of a division: 7 MOD 3 is 1." },
+  ":=": { t: ":=", d: "Assigns: the variable on the left gets the value on the right.", ex: "lamp := motion AND dark;" },
+  TON: { t: "TON: on-delay timer", d: "Q turns TRUE once IN has been TRUE for PT without a break. ET is how long IN has been TRUE so far. Use it to ignore short blips: \"only if the door is open for 5 minutes\".", ex: "VAR open5 : TON; END_VAR\nopen5(IN := door, PT := T#5m);\nwarning := open5.Q;", ins: "delay(IN := , PT := T#5s);\n" },
+  TOF: { t: "TOF: off-delay timer", d: "Q follows IN at once when IN turns TRUE, and stays TRUE for PT after IN turns FALSE. The classic \"keep the light on 5 minutes after the motion stops\".", ex: "VAR hold : TOF; END_VAR\nhold(IN := motion, PT := T#5m);\nlamp := hold.Q;", ins: "hold(IN := , PT := T#5m);\n" },
+  TP: { t: "TP: pulse timer", d: "When IN turns TRUE, Q is TRUE for exactly PT, however long IN stays on. Good for \"ring the chime for 3 seconds\".", ex: "VAR ring : TP; END_VAR\nring(IN := doorbell, PT := T#3s);\nchime := ring.Q;", ins: "pulse(IN := , PT := T#1s);\n" },
+  R_TRIG: { t: "R_TRIG: rising edge", d: "Q is TRUE for one scan when CLK goes from FALSE to TRUE. Use it to do something once per press or opening, not all the time.", ex: "VAR opened : R_TRIG; END_VAR\nopened(CLK := door);\nIF opened.Q THEN count := count + 1; END_IF;" },
+  F_TRIG: { t: "F_TRIG: falling edge", d: "Q is TRUE for one scan when CLK goes from TRUE to FALSE.", ex: "VAR closed : F_TRIG; END_VAR\nclosed(CLK := door);" },
+  SR: { t: "SR: set-dominant latch", d: "S1 sets Q1, R resets it; if both are TRUE, set wins. Q1 stays put in between: a memory.", ex: "VAR alarm : SR; END_VAR\nalarm(S1 := leak, R := acknowledge);\nsiren := alarm.Q1;" },
+  RS: { t: "RS: reset-dominant latch", d: "S sets Q1, R1 resets it; if both are TRUE, reset wins.", ex: "VAR run : RS; END_VAR\nrun(S := start, R1 := stop);\npump := run.Q1;" },
+  CTU: { t: "CTU: up counter", d: "CV goes up by one on each rising edge of CU. Q is TRUE once CV reaches PV. R puts CV back to 0.", ex: "VAR presses : CTU; END_VAR\npresses(CU := button, R := reset, PV := 3);\nthree := presses.Q;" },
+  CTD: { t: "CTD: down counter", d: "CV goes down by one on each rising edge of CD; LD loads PV. Q is TRUE when CV is 0 or less." },
+  CTUD: { t: "CTUD: up/down counter", d: "Counts up on CU and down on CD. QU is TRUE at PV or more, QD at 0 or less." },
+  IN: { t: "IN", d: "A timer's input: the condition being timed." },
+  PT: { t: "PT", d: "A timer's preset time, e.g. T#5m. Also a counter's limit is called PV." },
+  Q: { t: "Q", d: "A timer's or counter's output, TRUE or FALSE." },
+  ET: { t: "ET", d: "A timer's elapsed time. A program that reads ET has to scan every cycle (the time keeps moving), so it can't run event-driven." },
+  CLK: { t: "CLK", d: "The input an edge detector watches." },
+  PV: { t: "PV", d: "A counter's preset value." }, CV: { t: "CV", d: "A counter's current value." },
+  BOOL: { t: "BOOL", d: "TRUE or FALSE. Tied to a device: on, open, home and detected read as TRUE." },
+  INT: { t: "INT", d: "A whole number from -32768 to 32767. DINT is bigger (±2 billion)." },
+  DINT: { t: "DINT", d: "A whole number up to about ±2 billion." },
+  REAL: { t: "REAL", d: "A number with decimals, e.g. a temperature: 21.5." },
+  LREAL: { t: "LREAL", d: "A number with decimals, double precision." },
+  TIME: { t: "TIME", d: "A duration: T#500ms, T#5s, T#10m, T#2h30m." },
+  TOD: { t: "TOD: time of day", d: "A clock time: TOD#07:30:00." },
+  STRING: { t: "STRING", d: "Text in single quotes: 'hello'." },
+  NOW_TOD: { t: "NOW_TOD()", d: "The current time of day. Compared with fixed times, the program is woken at exactly those times.", ex: "evening := NOW_TOD() >= TOD#17:00:00 AND NOW_TOD() < TOD#23:30:00;" },
+  WEEKDAY: { t: "WEEKDAY()", d: "Today as a number: 1 is Monday, 7 is Sunday." },
+  NOTIFY: { t: "NOTIFY(title, message)", d: "Sends a notification. Called on every scan it would send every time: guard it with an edge.", ex: "leakEdge(CLK := leak);\nIF leakEdge.Q THEN NOTIFY('Water', 'Water in the bathroom!'); END_IF;" },
+  CALL_SERVICE: { t: "CALL_SERVICE(service, entity [, data])", d: "Calls any service, e.g. CALL_SERVICE('light.turn_on', 'light.kitchen', '{\"brightness_pct\": 40}'). Guard it with an edge, like NOTIFY." },
+  CONFIGURATION: { t: "CONFIGURATION … END_CONFIGURATION", d: "Optional, as on a PLC: declares tasks and which program runs under which. Without one, a program runs on a 100 ms cycle (event-driven).", ex: "CONFIGURATION home\n  RESOURCE main ON enbygg\n    TASK slow (INTERVAL := T#500ms, PRIORITY := 5);\n    PROGRAM living WITH slow : LivingRoom;\n  END_RESOURCE\nEND_CONFIGURATION" },
+  TASK: { t: "TASK", d: "Runs programs on a cycle (INTERVAL := T#100ms) or once per rising edge of a BOOL (SINGLE := go). Lower PRIORITY runs first." },
+  TRUE: { t: "TRUE", d: "Yes, on." }, FALSE: { t: "FALSE", d: "No, off." },
+  "{entity": { t: "{entity '…'}", d: "Ties the variable just declared to a device. An input reads its state; an output controls it. Add is 'value' to compare with a state, or brightness_pct := 50 to set brightness when turning on.", ex: "dark : BOOL; {entity 'sun.sun' is 'below_horizon'}\nlamp : BOOL; {entity 'light.kitchen' brightness_pct := 50}" },
+  "{task": { t: "{task '…'}", d: "When the program runs: {task 'on_change'} when an input changes; {task 'cyclic' interval := T#100ms} on a cycle. Without it: every 100 ms, event-driven." },
+  "{events": { t: "{events '…'}", d: "How a cyclic program is scheduled: 'exact' (default) skips the scans that would change nothing, with identical results; 'fast' also reacts at once; 'off' scans every cycle." },
+  "{title": { t: "{title '…'}", d: "The name shown for the program on this page and in the automation list." },
+  "T#": { t: "T#…: a duration", d: "T#500ms, T#5s, T#10m, T#1h30m." },
+  "TOD#": { t: "TOD#…: a time of day", d: "TOD#07:00:00, TOD#22:30:00." },
+};
+const HELP_RULES = {
+  rule: { t: "rule \"…\"", d: "Starts a rule and gives it a name. The lines below it say when it acts and what it does.", ex: "rule \"Hallway light at night\"\nwhile motion in hallway and sun is down\n  hallway light on\n  keep 2 min after" },
+  when: { t: "when …", d: "Acts once each time something happens: a door opens, a value goes above a limit, a sensor turns on. Nothing happens when enbygg merely starts.", ex: "when front door opens and nobody home\n  notify phone \"Front door opened!\"", ins: "when  turns on\n  \n" },
+  while: { t: "while …", d: "Holds the actions for as long as the condition is true, and undoes them when it stops being true (for lights and switches: off again).", ex: "while motion in hallway and sun is down\n  hallway light on\n  keep 2 min after", ins: "while  is on\n  \n" },
+  at: { t: "at 07:00", d: "Acts at a time of day. Add on weekdays, on weekends or a day name. Also: at sunset, at sunrise.", ex: "at 07:00 on weekdays\n  kitchen light on at 30%, warm" },
+  every: { t: "every …", d: "Acts at a fixed interval: every 10 min, every hour, every day at 07:00." },
+  keep: { t: "keep … after", d: "Keeps a while-rule's actions on for a while after the condition ends: the off-delay of a motion light.", ex: "keep 5 min after" },
+  for: { t: "for …", d: "After an action, how long it lasts: coffee maker on for 20 min. In a condition, how long it must hold first: when front door has been open for 5 min." },
+  after: { t: "after", d: "Used with keep: keep 2 min after." },
+  notify: { t: "notify …", d: "Sends a message to a phone or another notifier.", ex: "notify phone \"Water in the bathroom!\"" },
+  on: { t: "on", d: "Turns a light or switch on. Add at 60% for brightness, and warm or cold for the colour of white. In a condition: is on, turns on." },
+  off: { t: "off", d: "Turns a light or switch off. In a condition: is off, turns off." },
+  toggle: { t: "toggle", d: "Switches a light or switch the other way." },
+  is: { t: "is …", d: "A condition about now: is on, is open, is above 22, is home." },
+  goes: { t: "goes above / goes below", d: "Happens when a number crosses a limit: when outdoor temperature goes below 0." },
+  above: { t: "above", d: "Greater than a number: is above 22, goes above 1000." },
+  below: { t: "below", d: "Less than a number: is below 0, goes below 18." },
+  turns: { t: "turns on / turns off", d: "Happens when something switches: when fuktsensor badrum turns on." },
+  opens: { t: "opens", d: "Happens when a door or window opens." },
+  closes: { t: "closes", d: "Happens when a door or window closes." },
+  changes: { t: "changes", d: "Happens on any change of the thing's state." },
+  has: { t: "has been … for …", d: "A state that has lasted: when front door has been open for 5 min." },
+  and: { t: "and", d: "Both must be true." }, or: { t: "or", d: "Either is enough." }, not: { t: "not", d: "The opposite." },
+  in: { t: "… in <room>", d: "Finds devices by room: motion in hallway, water in bathroom, temperature in attic. English room names also find Swedish ones (bathroom finds Badrum)." },
+  motion: { t: "motion in …", d: "The motion sensor(s) in a room: true while motion is detected." },
+  water: { t: "water in … / leak in …", d: "The water-leak sensor(s) in a room." },
+  smoke: { t: "smoke in …", d: "The smoke detector(s) in a room." },
+  nobody: { t: "nobody home / someone home", d: "Whether any person is at home." },
+  someone: { t: "someone home", d: "True while at least one person is at home." },
+  sun: { t: "sun is down / sun is up", d: "Whether the sun is below the horizon at your location (set latitude and longitude in enbygg.toml)." },
+  warm: { t: "warm / cold", d: "The colour of white for a light: warm is about 2700 K, cold about 5000 K." },
+};
+
+// The word around position `pos`, including the characters that make up ST tokens.
+function wordAt(text, pos) {
+  const ok = /[\w#:{=]/;
+  let a = pos, b = pos;
+  while (a > 0 && ok.test(text[a - 1])) a--;
+  while (b < text.length && ok.test(text[b])) b++;
+  return text.slice(a, b);
+}
+function helpFor(file, text, pos) {
+  const w = wordAt(text, pos);
+  if (!w) return null;
+  if (file.endsWith(".st")) {
+    if (w.startsWith("{")) return HELP_ST[w.toLowerCase().split(/\W/).filter(Boolean).map((x, i) => i ? x : "{" + x)[0]] || null;
+    const lineStart = text.lastIndexOf("\n", pos - 1) + 1;
+    const line = text.slice(lineStart, text.indexOf("\n", pos) < 0 ? undefined : text.indexOf("\n", pos));
+    const prag = line.match(/\{(entity|task|events|title)\b/i);
+    if (prag && pos - lineStart >= line.indexOf("{")) return HELP_ST["{" + prag[1].toLowerCase()];
+    const u = w.toUpperCase();
+    if (/^T#|^TIME#/.test(u)) return HELP_ST["T#"];
+    if (/^TOD#|^TIME_OF_DAY#/.test(u)) return HELP_ST["TOD#"];
+    if (w.includes(":=")) return HELP_ST[":="];
+    const key = u.replace(/[^\w]/g, "");
+    return HELP_ST[key] || (key.startsWith("VAR") ? HELP_ST.VAR : null) || (key.startsWith("END_") ? { t: key, d: `Ends the ${key.slice(4)} block.` } : null);
+  }
+  return HELP_RULES[w.toLowerCase().replace(/[^\wåäö]/g, "")] || null;
+}
+
+const OVERVIEW = {
+  rules: { t: "Easy rules", d: "Each rule says when it acts and what it does, in plain words. Name devices the way you would say them; the checker finds the closest match and suggests one when it is unsure. Saving runs the file at once, and a broken rule leaves the previous version running.",
+    blocks: ["rule", "when", "while", "at", "keep", "for", "notify", "in"] },
+  st: { t: "Structured Text (IEC 61131-3)", d: "A PLC program: declare variables, tie inputs and outputs to devices with {entity '…'}, then write the logic. Each scan reads all inputs, runs the logic top to bottom, then writes the outputs, exactly as on a PLC. Timers and counters are the standard IEC blocks.",
+    blocks: ["VAR_INPUT", "VAR_OUTPUT", "{entity", "TON", "TOF", "TP", "R_TRIG", "SR", "CTU", "IF", "NOW_TOD", "{events"] },
+};
+
+function helpHtml(file, h) {
+  const st = file.endsWith(".st");
+  const hl = st ? highlightSt : highlightRules;
+  if (!h) {
+    const o = OVERVIEW[st ? "st" : "rules"];
+    const dict = st ? HELP_ST : HELP_RULES;
+    return `<h4>${esc(o.t)}</h4><p>${esc(o.d)}</p><p class="hint">Put the cursor on a word to see what it means.</p>
+      <div class="blocks">${o.blocks.map((k) => `<button type="button" class="chip" data-help="${esc(k)}">${esc(dict[k].t.split(": ")[0])}</button>`).join("")}</div>`;
+  }
+  return `<h4>${esc(h.t)}</h4><p>${esc(h.d)}</p>${h.ex ? `<pre class="ex">${hl(h.ex)}</pre>` : ""}
+    ${h.ex || h.ins ? `<button type="button" class="btn" data-insert="1">Insert example</button>` : ""}
+    <p class="hint"><button type="button" class="link" data-help="">All building blocks</button></p>`;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Try it: run the file against simulated devices on a clock of its own.
+
+const TRUTHY_STATES = new Set(["on", "open", "home", "above_horizon", "detected", "true", "unlocked", "playing"]);
+function simToggleStates(id) {
+  if (id === "sun.sun") return ["above_horizon", "below_horizon"];
+  if (id.startsWith("person.") || id.startsWith("device_tracker.")) return ["home", "not_home"];
+  if (id.startsWith("cover.")) return ["open", "closed"];
+  if (id.startsWith("lock.")) return ["unlocked", "locked"];
+  if (/^(binary_sensor|switch|light|input_boolean|fan|automation)\./.test(id)) return ["on", "off"];
+  return null;
+}
+function simNow() {
+  const s = state.sim;
+  return s.ms + (s.playing ? (performance.now() - s.t0) * s.speed : 0);
+}
+function fmtElapsed(ms) {
+  const t = Math.max(0, ms) / 1000;
+  const h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), s = t % 60;
+  return (h ? `${h}:${String(m).padStart(2, "0")}` : `${m}`) + `:${s.toFixed(1).padStart(4, "0")}`;
+}
+function fmtTod(ms) {
+  const t = Math.floor(((ms % 86400000) + 86400000) % 86400000 / 1000);
+  return [Math.floor(t / 3600), Math.floor(t / 60) % 60, t % 60].map((x) => String(x).padStart(2, "0")).join(":");
+}
+function simSource() {
+  const d = state.draft;
+  return d && d.file === state.file ? d.text : state.source[state.file] ?? "";
+}
+function simReset() {
+  state.sim = { file: state.file, inputs: [], ms: 0, t0: performance.now(), speed: 1, playing: true, result: null, error: null, busy: false, again: false };
+}
+
+async function simRun() {
+  const s = state.sim;
+  if (!s || s.file !== state.file) return;
+  if (s.busy) { s.again = true; return; }
+  s.busy = true;
+  const until = Math.round(simNow());
+  try {
+    s.result = await call("simulate", { file: s.file, source: simSource(), inputs: s.inputs, until, ...(s.start != null ? { start_tod: s.start } : {}) });
+    if (s.start == null) s.start = s.result.start_tod;
+    s.error = null;
+    s.until = until;
+  } catch (e) { s.error = e.message; }
+  s.busy = false;
+  simUpdate();
+  if (s.again) { s.again = false; simRun(); }
+}
+
+function simShell(head) {
+  const main = $("main");
+  main.innerHTML = head + `<div class="sim" id="sim">
+    <p class="note simnote">Runs this file against simulated devices, on a clock of its own: nothing happens to your real devices. It uses the text in the editor, saved or not. Flip an input and watch what the program does.</p>
+    <div class="simbar">
+      <button class="btn" id="simplay" type="button"></button>
+      <div class="tabs" role="group" aria-label="Speed">${[1, 10, 60].map((x) => `<button type="button" data-speed="${x}">${x}×</button>`).join("")}</div>
+      <button class="btn" type="button" data-skip="60000">+1 min</button>
+      <button class="btn" type="button" data-skip="600000">+10 min</button>
+      <button class="btn" id="simreset" type="button">Start over</button>
+      <span class="simclock" id="simclock"></span>
+    </div>
+    <div class="simerr" id="simerr"></div>
+    <div class="simgrid">
+      <div class="group"><h4>Inputs: flip them</h4><div id="simins"></div></div>
+      <div class="group"><h4>Outputs: what the program sets</h4><div id="simouts"></div></div>
+    </div>
+    <div class="group"><h4>Timeline</h4><div id="simtl" class="simtl"></div></div>
+    <div class="group"><h4>What the program did</h4><div id="simcalls" class="log"></div></div>
+  </div>`;
+  $("simplay").onclick = () => {
+    const s = state.sim;
+    if (s.playing) { s.ms = simNow(); s.playing = false; } else { s.t0 = performance.now(); s.playing = true; }
+    simUpdate();
+  };
+  $("simreset").onclick = () => { simReset(); simRun(); };
+  main.querySelectorAll("[data-speed]").forEach((b) => (b.onclick = () => {
+    const s = state.sim;
+    s.ms = simNow(); s.t0 = performance.now(); s.speed = +b.dataset.speed;
+    simUpdate();
+  }));
+  main.querySelectorAll("[data-skip]").forEach((b) => (b.onclick = () => {
+    const s = state.sim;
+    s.ms = simNow() + +b.dataset.skip; s.t0 = performance.now();
+    simRun();
+  }));
+}
+
+function simSet(entity, value) {
+  const s = state.sim;
+  s.inputs.push({ t: Math.round(simNow()), entity, state: String(value) });
+  simRun();
+}
+
+function simUpdate() {
+  const s = state.sim;
+  if (!s || !$("sim")) return;
+  const now = simNow();
+  $("simplay").textContent = s.playing ? "Pause" : "Play";
+  document.querySelectorAll("[data-speed]").forEach((b) => b.setAttribute("aria-pressed", String(+b.dataset.speed === s.speed)));
+  $("simclock").textContent = `${fmtElapsed(now)} into the simulation${s.start != null ? `, clock ${fmtTod(s.start + now)}` : ""}`;
+  $("simerr").textContent = s.error ? `Can't simulate: ${s.error}` : "";
+  const r = s.result;
+  if (!r) return;
+  const name = (id) => r.names[id] || id;
+  // Inputs: built once per set of entities, then only their states change.
+  const insKey = r.inputs.join(",");
+  if ($("simins").dataset.key !== insKey) {
+    $("simins").dataset.key = insKey;
+    $("simins").innerHTML = r.inputs.length ? r.inputs.map((id) => {
+      const tog = simToggleStates(id);
+      const ctl = tog
+        ? `<button class="btn simtog" type="button" data-sim="${esc(id)}"></button>`
+        : `<form class="simval" data-simform="${esc(id)}"><input aria-label="New value for ${esc(name(id))}" size="7"><button class="btn" type="submit">Set</button></form>`;
+      return `<div class="simrow"><div><div class="nm">${esc(name(id))}</div><div class="id">${esc(id)} · <span data-simstate="${esc(id)}"></span></div></div>${ctl}</div>`;
+    }).join("") : `<p class="empty">This file reads no devices.</p>`;
+    $("simins").querySelectorAll("[data-sim]").forEach((b) => (b.onclick = () => {
+      const id = b.dataset.sim, tog = simToggleStates(id), cur = (s.result.states[id] || "");
+      simSet(id, TRUTHY_STATES.has(cur) ? tog[1] : tog[0]);
+    }));
+    $("simins").querySelectorAll("[data-simform]").forEach((f) => (f.onsubmit = (e) => {
+      e.preventDefault();
+      const v = f.querySelector("input").value.trim();
+      if (v) simSet(f.dataset.simform, v);
+    }));
+  }
+  for (const id of r.inputs) {
+    const st = r.states[id] ?? "";
+    const el = document.querySelector(`[data-simstate="${CSS.escape(id)}"]`);
+    if (el) el.textContent = `now ${st}`;
+    const b = document.querySelector(`[data-sim="${CSS.escape(id)}"]`);
+    if (b) { const tog = simToggleStates(id); b.textContent = TRUTHY_STATES.has(st) ? `Make it ${tog[1].replace("_", " ")}` : `Make it ${tog[0].replace("_", " ")}`; }
+  }
+  $("simouts").innerHTML = r.outputs.length ? r.outputs.map((id) => {
+    const st = r.states[id] ?? "";
+    const on = TRUTHY_STATES.has(st);
+    return `<div class="simrow"><div><div class="nm">${esc(name(id))}</div><div class="id">${esc(id)}</div></div><span class="lamp${on ? " on" : ""}">${esc(st)}</span></div>`;
+  }).join("") : `<p class="empty">This file controls no devices.</p>`;
+
+  // Timeline: one lane per entity, from 0 to now.
+  const span = Math.max(now, 30000);
+  const lanes = [...r.inputs, ...r.outputs];
+  const changes = r.changes;
+  $("simtl").innerHTML = lanes.map((id) => {
+    let st = r.initial[id] ?? "off", from = 0, bars = "", marks = "";
+    const segs = [];
+    for (const c of changes) if (c.entity === id) { segs.push([from, c.t, st]); st = c.state; from = c.t; }
+    segs.push([from, now, st]);
+    const numeric = segs.every((g) => g[2] === "" || !isNaN(parseFloat(g[2])));
+    for (const [a, b, v] of segs) {
+      const x = (a / span) * 100, w = Math.max(0.15, ((b - a) / span) * 100);
+      if (!numeric && TRUTHY_STATES.has(v)) bars += `<span class="bar" style="left:${x}%;width:${w}%" title="${esc(v)} from ${fmtElapsed(a)}"></span>`;
+      if (numeric && a > 0) marks += `<span class="mark" style="left:${x}%">${esc(v)}</span>`;
+    }
+    if (numeric && segs.length) marks = `<span class="mark" style="left:0">${esc(segs[0][2])}</span>` + marks;
+    const isOut = r.outputs.includes(id);
+    return `<div class="lane${isOut ? " out" : ""}"><span class="ln">${esc(name(id))}</span><span class="track">${bars}${marks}<span class="nowline" style="left:${(now / span) * 100}%"></span></span></div>`;
+  }).join("") + `<div class="lane axis"><span class="ln"></span><span class="track"><span>0:00</span><span>${fmtElapsed(span / 2)}</span><span>${fmtElapsed(span)}</span></span></div>`;
+
+  const calls = r.calls.slice(-60).reverse();
+  $("simcalls").innerHTML = calls.length ? calls.map((c) => {
+    const what = c.service.startsWith("notify.") ? `${c.service}: ${c.data.message ?? ""}` : `${c.service} ${name(c.entity)}`;
+    const extra = Object.entries(c.data).filter(([k]) => k !== "entity_id" && k !== "message" && k !== "title").map(([k, v]) => `${k} ${v}`).join(", ");
+    return `<div><time>${fmtElapsed(c.t)}</time><span class="src">${s.start != null ? fmtTod(s.start + c.t) : ""}</span><span class="write">${esc(what)}${extra ? ` (${esc(extra)})` : ""}</span></div>`;
+  }).join("") : `<p class="empty">Nothing yet. Flip an input.</p>`;
+}
+
+// Keep the clock and timeline moving while the tab is open.
+setInterval(() => {
+  const s = state.sim;
+  if (!s || state.tab !== "sim" || !$("sim") || document.hidden) return;
+  if (s.playing) simRun(); else simUpdate();
+}, 250);
+
 // Events.
 document.addEventListener("click", async (e) => {
   const t = e.target.closest("button, [data-file], [data-goto]");
   if (!t) { if (state.pop && !e.target.closest(".pop")) closePop(); return; }
   if (t.dataset.write) { openWrite(t); return; }
+  if (t.dataset.help !== undefined) {
+    const st = state.draft?.file.endsWith(".st");
+    showHelp(t.dataset.help ? (st ? HELP_ST : HELP_RULES)[t.dataset.help] : null);
+    return;
+  }
+  if (t.dataset.insert && state.help) {
+    insertAtCursor((state.help.ins || state.help.ex) + (state.help.ins ? "" : "\n"));
+    return;
+  }
   if (state.pop && !t.closest(".pop")) closePop();
   if (t.dataset.goto) {
     e.preventDefault();
@@ -765,23 +1277,107 @@ document.addEventListener("toggle", (e) => {
 }, true);
 $("newbtn").onclick = () => { $("newform").hidden = false; $("newbtn").hidden = true; $("newname").focus(); };
 $("newcancel").onclick = () => { $("newform").hidden = true; $("newbtn").hidden = false; $("newerr").textContent = ""; };
-const TEMPLATES = {
-  rules: `# Easy rules. Name things the way you say them; saving runs the file.
-#
-# rule "Hallway light at night"
-# while motion in hallway and sun is down
-#   hallway light on
-#   keep 2 min after
-`,
-  st: (name) => `(* Structured Text (IEC 61131-3). Bind variables to entities with pragmas. *)
-{task 'on_change'}
+// Starting points for a new file, filled in with devices from this home where it has them.
+function pickEnt(domain, classes) {
+  const all = Object.entries(state.ents).filter(([id, e]) => id.startsWith(domain + ".") && e.state !== "unavailable");
+  const hit = all.find(([, e]) => !classes || classes.includes(e.dc)) || all[0];
+  return hit ? { id: hit[0], name: hit[1].name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim() } : null;
+}
+const STARTERS = {
+  rules: [
+    { label: "Light on with motion", make() {
+      const m = pickEnt("binary_sensor", ["motion", "occupancy", "presence"]), l = pickEnt("light");
+      return `# Turns the light on while there is motion, and off 5 minutes after it stops.
+
+rule "Light with motion"
+while ${m ? m.name : "motion in hallway"} is on
+  ${l ? l.name : "hallway light"} on
+  keep 5 min after
+`; } },
+    { label: "Alert when water is detected", make() {
+      const w = pickEnt("binary_sensor", ["moisture"]);
+      return `# Sends a message when the leak sensor detects water.
+# (Phone notifications are not set up in enbygg yet; the rule runs and logs the message.)
+
+rule "Water alarm"
+when ${w ? w.name + " turns on" : "water in bathroom"}
+  notify phone "Water detected!"
+`; } },
+    { label: "Every weekday morning", make() {
+      const l = pickEnt("light");
+      return `# Turns a light on at 06:45 on weekdays, warm and dim, for half an hour.
+
+rule "Good morning"
+at 06:45 on weekdays
+  ${l ? l.name : "kitchen light"} on at 40%, warm for 30 min
+`; } },
+    { label: "Empty file", make: () => `# Easy rules. Name things the way you say them; saving runs the file.\n` },
+  ],
+  st: [
+    { label: "Motion light with an off-delay (TOF)", make(name) {
+      const m = pickEnt("binary_sensor", ["motion", "occupancy", "presence"]), l = pickEnt("light");
+      return `(* Turns the light on while there is motion, and off 5 minutes after it stops.
+   TOF is the standard off-delay timer: its Q follows IN, and stays TRUE for PT
+   after IN turns FALSE. *)
+
+{title 'Motion light'}
+PROGRAM ${name}
+VAR_INPUT
+  motion : BOOL; {entity '${m ? m.id : "binary_sensor.hallway_motion"}'}
+END_VAR
+VAR_OUTPUT
+  lamp : BOOL; {entity '${l ? l.id : "light.hallway"}'}
+END_VAR
+VAR
+  hold : TOF;
+END_VAR
+
+hold(IN := motion, PT := T#5m);
+lamp := hold.Q;
+END_PROGRAM
+`; } },
+    { label: "Door left open (TON) and a counter (CTU)", make(name) {
+      const d = pickEnt("binary_sensor", ["door", "opening", "garage_door", "window"]), s = pickEnt("switch");
+      return `(* Switches something on when the door has been open for 2 minutes (TON, the
+   standard on-delay timer), and counts how many times it opened (R_TRIG + CTU). *)
+
+{title 'Door left open'}
+PROGRAM ${name}
+VAR_INPUT
+  door : BOOL; {entity '${d ? d.id : "binary_sensor.front_door"}'}
+END_VAR
+VAR_OUTPUT
+  warning : BOOL; {entity '${s ? s.id : "switch.door_warning"}'}
+END_VAR
+VAR
+  open2  : TON;
+  opened : R_TRIG;
+  count  : CTU;
+END_VAR
+
+open2(IN := door, PT := T#2m);
+warning := open2.Q;
+opened(CLK := door);
+count(CU := opened.Q, R := FALSE, PV := 1000);
+END_PROGRAM
+`; } },
+    { label: "Empty program", make: (name) => `(* Structured Text (IEC 61131-3). Tie variables to devices with {entity '...'}. *)
+
 PROGRAM ${name}
 VAR
   counter : INT;
 END_VAR
+
 END_PROGRAM
-`,
+` },
+  ],
 };
+function fillStarters() {
+  const kind = $("newkind").value;
+  $("newstart").innerHTML = STARTERS[kind].map((s, i) => `<option value="${i}">${esc(s.label)}</option>`).join("");
+}
+$("newkind").onchange = fillStarters;
+fillStarters();
 $("newform").onsubmit = async (e) => {
   e.preventDefault();
   const kind = $("newkind").value;
@@ -790,7 +1386,7 @@ $("newform").onsubmit = async (e) => {
   const file = `${name}.${kind}`;
   if (state.mon.files.some((f) => f.file === file)) { $("newerr").textContent = `${file} already exists.`; return; }
   const prog = name.replace(/[^A-Za-z0-9_]/g, "_").replace(/^(\d)/, "_$1") || "Program";
-  const source = kind === "rules" ? TEMPLATES.rules : TEMPLATES.st(prog.charAt(0).toUpperCase() + prog.slice(1));
+  const source = STARTERS[kind][+$("newstart").value || 0].make(prog.charAt(0).toUpperCase() + prog.slice(1));
   try {
     await call("save", { file, source });
     state.source[file] = source;
@@ -831,7 +1427,7 @@ function signinMessage(e) {
 async function start() {
   const h = new URLSearchParams(location.hash.slice(1));
   if (h.get("file")) state.file = h.get("file");
-  if (h.get("tab") === "source") state.tab = "source";
+  if (h.get("tab") === "source" || h.get("tab") === "sim") state.tab = h.get("tab");
   try {
     await loadEntities();
     await refresh();

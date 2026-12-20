@@ -40,6 +40,9 @@ fn err<T>(span: Span, message: impl Into<String>) -> Result<T> {
 pub struct Options {
     /// The task for programs that no `CONFIGURATION` (or `{task}` pragma) assigns one to.
     pub default_task: TaskSpec,
+    /// How cyclic tasks treat programs that can rest, unless a program's `{events '...'}`
+    /// pragma says otherwise.
+    pub events: EventMode,
 }
 
 impl Default for Options {
@@ -50,6 +53,7 @@ impl Default for Options {
                 kind: TaskKind::Cyclic { interval: 100_000 },
                 priority: i64::MAX,
             },
+            events: EventMode::default(),
         }
     }
 }
@@ -259,7 +263,9 @@ pub fn compile(unit: &Unit, opts: &Options) -> Result<CompiledUnit> {
                     return err(span, format!("`{ty}` is not a PROGRAM"));
                 }
                 let mut c = Compiler::new(&pous, &globals);
-                let code = Arc::new(c.program(pou)?);
+                let mut code = c.program(pou)?;
+                code.events = pou_events(pou)?.unwrap_or(opts.events);
+                let code = Arc::new(code);
                 assigned_globals.extend(c.assigned_globals);
                 compiled.insert(key, code.clone());
                 code
@@ -296,6 +302,24 @@ pub fn compile(unit: &Unit, opts: &Options) -> Result<CompiledUnit> {
         }
     }
     Ok(out)
+}
+
+/// A program's `{events 'exact'}`, `{events 'fast'}` or `{events 'off'}` pragma.
+fn pou_events(pou: &Pou) -> Result<Option<EventMode>> {
+    let Some(p) = pou
+        .pragmas
+        .iter()
+        .find(|p| p.name.eq_ignore_ascii_case("events"))
+    else {
+        return Ok(None);
+    };
+    match p.first().as_deref().and_then(EventMode::parse) {
+        Some(m) => Ok(Some(m)),
+        None => err(
+            p.span,
+            "use {events 'exact'} (skip idle scans), {events 'fast'} or {events 'off'}",
+        ),
+    }
 }
 
 /// The task of a program without a configuration: `{task 'on_change'}`,
@@ -652,6 +676,12 @@ struct Compiler<'a> {
     program_scope: HashMap<String, Sym>,
     tod_wakes: Vec<i64>,
     uses_clock: bool,
+    /// `NOW_TOD()` calls, and how many of them are compared with a fixed time of day.
+    tod_calls: u32,
+    tod_fixed: u32,
+    tod_line: u32,
+    /// Why a cyclic task cannot skip idle scans for this program (see `ProgramCode`).
+    event_blockers: Vec<String>,
     // The body being compiled.
     scope: HashMap<String, Sym>,
     kind: BodyKind,
@@ -686,6 +716,10 @@ impl<'a> Compiler<'a> {
             program_scope: HashMap::new(),
             tod_wakes: Vec::new(),
             uses_clock: false,
+            tod_calls: 0,
+            tod_fixed: 0,
+            tod_line: 0,
+            event_blockers: Vec::new(),
             scope: HashMap::new(),
             kind: BodyKind::Program,
             fn_name: String::new(),
@@ -777,6 +811,13 @@ impl<'a> Compiler<'a> {
         if self.uses_clock {
             self.tod_wakes.push(0);
         }
+        if self.tod_calls > self.tod_fixed {
+            self.event_blockers.push(format!(
+                "line {}: compares the time of day with something other than a fixed time",
+                self.tod_line
+            ));
+        }
+        self.event_blockers.dedup();
         self.tod_wakes.sort_unstable();
         self.tod_wakes.dedup();
 
@@ -798,6 +839,8 @@ impl<'a> Compiler<'a> {
             inputs,
             outputs,
             tod_wakes: std::mem::take(&mut self.tod_wakes),
+            event_blockers: std::mem::take(&mut self.event_blockers),
+            events: EventMode::default(),
         })
     }
 
@@ -1539,7 +1582,12 @@ impl<'a> Compiler<'a> {
                     self.emit(Op::Store(addr, ty));
                     self.depth -= 1;
                 }
-                (FieldClass::Output, true) => outs.push((addr, ty, arg)),
+                (FieldClass::Output, true) => {
+                    if is_timer(fb) && name.eq_ignore_ascii_case("ET") {
+                        self.block_events_et();
+                    }
+                    outs.push((addr, ty, arg));
+                }
                 (FieldClass::Internal, false) => {
                     // A user FB's VAR_IN_OUT: copy in now, copy out after the call.
                     self.expect_assignable(&arg.value, ty)?;
@@ -1737,6 +1785,14 @@ impl<'a> Compiler<'a> {
             }
             Expr::Field(base, field, span) => {
                 let (addr, ty, _) = self.field(base, field, *span)?;
+                if field.eq_ignore_ascii_case("ET")
+                    && let Expr::Name(n, nspan) = base.as_ref()
+                    && let Ok(sym) = self.lookup(n, *nspan)
+                    && let VarTy::Fb(fb) = sym.vty
+                    && is_timer(fb)
+                {
+                    self.block_events_et();
+                }
                 self.emit(Op::Load(addr));
                 Ok(ETy::T(ty))
             }
@@ -1784,7 +1840,12 @@ impl<'a> Compiler<'a> {
                 }
             }
             Expr::Binary(op, a, b, span) => {
-                self.note_tod_wake(a, b);
+                if matches!(
+                    op,
+                    BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
+                ) {
+                    self.note_tod_wake(a, b);
+                }
                 let ta = self.expr(a)?;
                 let tb = self.expr(b)?;
                 self.depth -= 2;
@@ -1807,6 +1868,15 @@ impl<'a> Compiler<'a> {
         }
     }
 
+    /// Reading a timer's elapsed time makes the program depend on time between its timers'
+    /// deadlines, so it cannot rest while a timer runs.
+    fn block_events_et(&mut self) {
+        self.event_blockers.push(format!(
+            "line {}: reads a timer's elapsed time (ET), which changes on every scan",
+            self.line
+        ));
+    }
+
     fn note_tod_wake(&mut self, a: &Expr, b: &Expr) {
         let is_now = |e: &Expr| matches!(e, Expr::Call(n, args, _) if n.eq_ignore_ascii_case("NOW_TOD") && args.is_empty());
         for (x, y) in [(a, b), (b, a)] {
@@ -1814,6 +1884,7 @@ impl<'a> Compiler<'a> {
                 && let Expr::Lit(Literal::Tod(t), _) = y
             {
                 self.tod_wakes.push(*t);
+                self.tod_fixed += 1;
             }
         }
     }
@@ -1852,6 +1923,10 @@ impl<'a> Compiler<'a> {
         let (f, ret) = std_fn(name, &types, span)?;
         if matches!(f, StdFn::NowTod | StdFn::Weekday) {
             self.uses_clock = true;
+        }
+        if f == StdFn::NowTod {
+            self.tod_calls += 1;
+            self.tod_line = self.line;
         }
         self.emit(Op::CallFn(f, args.len() as u8));
         Ok(ret)
@@ -2239,4 +2314,9 @@ pub fn edit_distance(a: &str, b: &str) -> usize {
         prev = cur;
     }
     prev[b.len()]
+}
+
+/// TON, TOF and TP: their elapsed time `ET` changes on every scan while they run.
+fn is_timer(fb: FbRef) -> bool {
+    matches!(fb, FbRef::Std(StdFb::Ton | StdFb::Tof | StdFb::Tp))
 }

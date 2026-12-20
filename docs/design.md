@@ -399,6 +399,76 @@ The engine runs in one task on the kernel's *lossless* bus feed, so no change is
 that arrive together are handled as one batch. Service calls go to one executor in order, each
 with a context whose parent is the triggering change.
 
+### Cyclic PLC programs run event-driven, with identical results
+
+A program on a cyclic task usually does nothing on almost every scan: a 100 ms task scans 864,000
+times a day, and a home program acts maybe a few hundred times. enbygg skips the scans that would
+change nothing, without changing what the program does. This is on by default
+(`[rules] events = "exact"` in `enbygg.toml`; per program `{events 'exact'}`, `{events 'fast'}` or
+`{events 'off'}`).
+
+**Why a scan can be skipped.** A scan is a function of the program's variables, its inputs and the
+time. If the last scan changed none of the program's variables (nor any global, nor called a
+service), running it again with the same inputs changes nothing either: the program is *at rest*.
+The time only matters through:
+
+- timers: a running TON, TOF or TP reports the instant its output will change, and the engine
+  wakes the program then;
+- `NOW_TOD()` compared with fixed times of day, which the compiler collects; the engine wakes the
+  program at each.
+
+So a program at rest sleeps until an input it reads changes, one of its timers falls due, or a time
+of day it watches arrives. A scan that changed something is followed by another on the next tick,
+exactly as the cyclic task would (an `R_TRIG` needs that second scan to clear its output).
+
+**Exact mode** wakes the program only on the task's own ticks (`phase + k × interval`), so every
+scan it does happen at a tick where the cyclic task would also scan, sees the same inputs, and
+writes the same outputs. The scans it leaves out are exactly the ones that would have changed
+nothing. Details that keep it exact:
+
+- an input change is seen on the next tick, as a cyclic task samples it;
+- a program scans at most once per tick;
+- when one program changes a global, programs that run later in the cycle see it on the same tick,
+  and programs that run earlier on the next one, as in a cyclic task;
+- a timer's elapsed time `ET` moves between deadlines without being scanned; it is left out of the
+  rest check, and programs that *read* `ET` keep scanning every cycle;
+- a late tick counts its missed cycles as overruns, as a cyclic task does.
+
+**Fast mode** scans as soon as an input changes or a timer falls due, then follows with ticks one
+interval apart while the program is still changing. It reacts faster than the cycle and sees input
+pulses shorter than it, which a cyclic task can miss; otherwise the same calls in the same order.
+
+**Programs that are not converted** are recognised and keep scanning every cycle, with the reason
+on the PLC page:
+
+- at compile time: reading a timer's `ET`, or comparing `NOW_TOD()` with something other than a
+  fixed time (`line 12: reads a timer's elapsed time (ET), which changes on every scan`);
+- at run time: a program that never comes to rest, such as `n := n + 1` on every scan or a blinker
+  built from its own feedback. The engine notices that every scan changes something and names the
+  variable (`` `n` changes on every scan ``). Such a program simply scans on every tick, so it is
+  still exact.
+
+**Proof by testing.** `crates/enbygg-rules/tests/events.rs` runs each program both ways over the
+same inputs, driven as the runner drives the engine, and requires identical service calls (same
+calls, same microseconds) and identical variables (except `ET`): timers with retriggering, edges,
+counters and pulses, `NOW_TOD()` across 22:00 and 06:00, two programs talking through a global in
+both orders, and 40 random input sequences for each. Breaking either of the two subtle rules above
+(sampling on ticks, globals reaching earlier programs a tick later) makes these tests fail.
+
+**Measured**: one simulated day of three home programs (hallway light, front door with chime and
+counter, bathroom fan with hysteresis) on a 100 ms task with 1,800 input changes
+(`cargo run --release -p enbygg-rules --example event_bench`):
+
+| | scans | CPU |
+|---|---:|---:|
+| every cycle (IEC cyclic task) | 2,592,000 | about 13 s |
+| event-driven, exact | 2,044 | about 6 ms |
+
+The same 32 calls at the same microseconds, with 99.92 % fewer scans. On a battery-powered ESP32
+this is the difference between staying awake and sleeping between events. IEC 61499 takes the
+event-driven route by making the programmer wire events; here ordinary 61131-3 programs are
+converted automatically, and checked against the cyclic semantics.
+
 ### IEC 61131-3 conformance
 
 The engine follows IEC 61131-3 (3rd edition) wherever the standard defines behaviour. Where it
@@ -459,6 +529,21 @@ It talks to the engine through `rules.read`, `rules.check`, `rules.save`, `rules
 `rules.write`, `rules.enable` and `rules.trigger`, which only admins may call. Each rule is also an
 `automation.*` entity (state `on`, `off`, or `unavailable` with the error), so the HA frontend can
 switch rules on and off and trigger them.
+
+### Editing and simulation
+
+The PLC page's editor highlights both languages and explains the word under the cursor (every
+keyword, standard block, pragma and rule word has a short description and an example that can be
+inserted). New files start from templates filled in with the home's own devices.
+
+**Try it** simulates a file without touching anything (`enbygg_rules::sim`): the real engine,
+scheduling included, runs on a clock of its own against simulated entities. Bound entities start in
+their current real states; the user flips inputs at simulated times; services the program calls act
+on the simulated entities (a light turned on reads `on` afterwards, so programs that read their own
+outputs behave). Each request re-simulates from the start, which is cheap because the engine only
+scans when something happens. The simulator itself is pure Rust with no I/O, meant to run in the
+browser too for an interactive tutorial; that build is not done yet (the crate's server parts, the
+runner and its tokio dependency, have to be split off first).
 
 ### Ways to write rules
 

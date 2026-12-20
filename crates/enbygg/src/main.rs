@@ -203,6 +203,9 @@ struct RulesSection {
     enabled: bool,
     /// Directory with `.rules` and `.st` files, relative to the config directory.
     dir: PathBuf,
+    /// How cyclic PLC programs are scheduled: "exact" skips the scans that would change
+    /// nothing, with identical results; "fast" also reacts at once; "off" scans every cycle.
+    events: String,
 }
 
 impl Default for RulesSection {
@@ -210,6 +213,7 @@ impl Default for RulesSection {
         Self {
             enabled: true,
             dir: PathBuf::from("rules"),
+            events: "exact".into(),
         }
     }
 }
@@ -260,7 +264,16 @@ fn start_rules(hass: &Hass, config_dir: &Path, section: &RulesSection, demo: boo
                 Arc::new(enbygg_rules_dsl::DslCompiler),
                 Arc::new(enbygg_rules::StCompiler),
             ],
-            options: enbygg_rules::Options::default(),
+            options: enbygg_rules::Options {
+                events: enbygg_rules::code::EventMode::parse(&section.events).unwrap_or_else(|| {
+                    tracing::warn!(
+                        "rules: events = {:?} is not \"exact\", \"fast\" or \"off\"; using \"exact\"",
+                        section.events
+                    );
+                    enbygg_rules::code::EventMode::Exact
+                }),
+                ..enbygg_rules::Options::default()
+            },
         },
     );
 }
