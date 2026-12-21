@@ -82,6 +82,8 @@ fn builtin_plugins() -> Vec<Arc<dyn enbygg_plugin_host::Factory>> {
     out.push(enbygg_plugin_host::native::<enbygg_plugin_modbus::Modbus>());
     #[cfg(feature = "ntfy")]
     out.push(enbygg_plugin_host::native::<enbygg_plugin_ntfy::Ntfy>());
+    #[cfg(feature = "shelly")]
+    out.push(enbygg_plugin_host::native::<enbygg_plugin_shelly::Shelly>());
     #[cfg(feature = "mqtt")]
     out.push(enbygg_plugin_host::native::<enbygg_plugin_mqtt::Mqtt>());
     #[cfg(feature = "zigbee2mqtt")]

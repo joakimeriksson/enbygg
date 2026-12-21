@@ -268,6 +268,25 @@ password = "…"
   supported yet; skipping Radiator"), and colour (lights are offered with brightness and colour
   temperature).
 
+### Shelly (`use = "shelly"`)
+
+Shelly plugs, relays and energy meters, over their local API: no cloud, no MQTT.
+
+```toml
+[[plugin]]
+use = "shelly"
+host = "192.168.1.40"
+# name = "Dishwasher"   # else the name set in the Shelly app, else the model
+# password = "…"        # if the Shelly asks for a login (Gen 1 for now)
+# poll = 5              # seconds between readings, for Gen 1 devices
+```
+
+Each relay becomes a switch, its meter gives power and energy (kWh, ready for the Energy
+dashboard), plus voltage and current where the device measures them, and the device's
+temperature, Wi-Fi signal and whether a firmware update is waiting. First-generation devices
+(Plug S, 1PM, 2.5, EM, 3EM) are read every few seconds; Gen 2 and later (Plus, Pro, Gen 3 and 4)
+send each change at once over a WebSocket. Add one `[[plugin]]` per Shelly.
+
 ### Other MQTT devices (`use = "mqtt"`)
 
 Many bridges and firmwares announce their values with Home Assistant's MQTT discovery

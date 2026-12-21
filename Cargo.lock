@@ -220,6 +220,7 @@ dependencies = [
  "enbygg-plugin-mqtt",
  "enbygg-plugin-ntfy",
  "enbygg-plugin-p1",
+ "enbygg-plugin-shelly",
  "enbygg-plugin-zigbee2mqtt",
  "enbygg-rules",
  "enbygg-rules-dsl",
@@ -409,6 +410,14 @@ dependencies = [
 
 [[package]]
 name = "enbygg-plugin-p1"
+version = "0.1.0"
+dependencies = [
+ "enbygg-plugin",
+ "serde_json",
+]
+
+[[package]]
+name = "enbygg-plugin-shelly"
 version = "0.1.0"
 dependencies = [
  "enbygg-plugin",
