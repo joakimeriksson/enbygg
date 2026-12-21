@@ -735,9 +735,16 @@ pub async fn api_graph(
         .filter(|s| !s.is_empty())
         .collect();
     let points = q.points;
+    // Only entities that still exist hold their newest value up to now.
+    let live: Vec<bool> = ids
+        .iter()
+        .map(|e| app.hass.states().get(e).is_some())
+        .collect();
+    let hold_to = end.min(now());
     let lines = tokio::task::spawn_blocking(move || {
         ids.iter()
-            .filter_map(|e| h.graph(e, start, end, points))
+            .zip(live)
+            .filter_map(|(e, live)| h.graph(e, start, end, points, live.then_some(hold_to)))
             .collect::<Vec<_>>()
     })
     .await
@@ -774,6 +781,7 @@ pub async fn api_entities(_: Authed, State(app): State<AppState>) -> Response {
                 "name": state.as_ref().and_then(|s| s.attributes.get("friendly_name").cloned()).or(m.name.clone().map(Value::from)),
                 "unit": m.unit, "numeric": m.numeric, "device_class": m.device_class,
                 "state_class": m.state_class, "area": area,
+                "removed": state.is_none(),
                 "state": state.map(|s| s.state.clone()),
             })
         })

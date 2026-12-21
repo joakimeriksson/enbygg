@@ -557,7 +557,8 @@ async function start() {
       $("charts").innerHTML = `<div class="empty"><h2>History is off</h2><p>Set <code>enabled = true</code> under <code>[history]</code> in enbygg.toml and restart enbygg.</p></div>`;
       return;
     }
-    state.all = info.entities.sort((x, y) => (x.name || x.entity_id).localeCompare(y.name || y.entity_id, lang));
+    // Entities that are gone (a removed device, the demo) keep their history but aren't offered.
+    state.all = info.entities.filter((e) => !e.removed).sort((x, y) => (x.name || x.entity_id).localeCompare(y.name || y.entity_id, lang));
     state.entities = state.entities.filter((e) => state.all.some((x) => x.entity_id === e));
     if (!state.entities.length) {
       // A first look: a few temperatures, or any numbers.

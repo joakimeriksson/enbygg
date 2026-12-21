@@ -300,23 +300,29 @@ fn retention_budget_and_graph_resolutions() {
     // A graph of the whole window: raw readings are gone for the first days, so statistics
     // fill in; hourly ones for a coarse window.
     let g = h
-        .graph("sensor.attic_temperature", T0, end, Some(100))
+        .graph("sensor.attic_temperature", T0, end, Some(100), None)
         .unwrap();
     assert_eq!(g.resolution[0].1, Resolution::Hour);
     assert!(g.points.len() <= 130, "{}", g.points.len());
     let p = g.points[0];
     assert!(p[2] < p[1] && p[1] < p[3], "a band around the mean: {p:?}");
     let fine = h
-        .graph("sensor.attic_temperature", end - HOUR, end, Some(500))
+        .graph("sensor.attic_temperature", end - HOUR, end, Some(500), None)
         .unwrap();
     assert_eq!(fine.resolution, vec![(end - HOUR, Resolution::Raw)]);
     assert_eq!(fine.points.len(), 60);
     let thin = h
-        .graph("sensor.attic_temperature", end - DAY, end, Some(200))
+        .graph("sensor.attic_temperature", end - DAY, end, Some(200), None)
         .unwrap();
     assert!(thin.points.len() <= 220, "{}", thin.points.len());
     let gap = h
-        .graph("sensor.attic_temperature", T0, T0 + 2 * HOUR, Some(1000))
+        .graph(
+            "sensor.attic_temperature",
+            T0,
+            T0 + 2 * HOUR,
+            Some(1000),
+            None,
+        )
         .unwrap();
     assert_eq!(
         gap.resolution[0].1,
@@ -385,7 +391,7 @@ fn graph_holds_the_last_value_to_the_end() {
     temp(&h, 3.0, T0 + 1000);
     let end = T0 + HOUR;
     let g = h
-        .graph("sensor.attic_temperature", T0, end, Some(500))
+        .graph("sensor.attic_temperature", T0, end, Some(500), Some(end))
         .unwrap();
     assert_eq!(
         g.points,
@@ -395,6 +401,11 @@ fn graph_holds_the_last_value_to_the_end() {
         ],
         "a flat line to the end, not a lone point"
     );
+    // A sensor that is gone isn't held: its line ends at its last reading.
+    let gone = h
+        .graph("sensor.attic_temperature", T0, end, Some(500), None)
+        .unwrap();
+    assert_eq!(gone.points.len(), 1);
 
     // Not past "unavailable": the line stops where the value did.
     h.record(&state(
@@ -404,7 +415,7 @@ fn graph_holds_the_last_value_to_the_end() {
         json!({}),
     ));
     let g = h
-        .graph("sensor.attic_temperature", T0, end, Some(500))
+        .graph("sensor.attic_temperature", T0, end, Some(500), Some(end))
         .unwrap();
     assert_eq!(g.points.len(), 1, "{:?}", g.points);
 }

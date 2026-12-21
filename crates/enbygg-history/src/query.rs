@@ -453,12 +453,17 @@ impl History {
     /// A line for a graph of `[start, end]` with at most about `max_points` points: raw
     /// readings when they fit (thinned as configured), else 5-minute or hourly statistics, whose
     /// points carry the period's min and max. Where raw readings are gone, statistics fill in.
+    ///
+    /// `hold_to`: carry the newest value on to this time, as a value holds until the next
+    /// reading. Give it for an entity that still exists, so a sensor that hasn't changed still
+    /// draws a line; leave it out for one that is gone, whose line ends at its last reading.
     pub fn graph(
         &self,
         entity_id: &str,
         start: Ms,
         end: Ms,
         max_points: Option<usize>,
+        hold_to: Option<Ms>,
     ) -> Option<GraphLine> {
         let meta: Meta = self.meta(entity_id)?;
         let max_points = max_points.unwrap_or(self.config.max_points).max(10);
@@ -565,13 +570,13 @@ impl History {
             line.points
                 .extend(thinned.into_iter().map(|(t, v)| [t as f64, v, v, v]));
         }
-        // A value holds until the next reading: carry the newest one to the end of the window
-        // (or to now), so a sensor that hasn't changed still draws a line. Not past a reading
-        // that ended it, such as "unavailable".
+        // Not past a reading that ended the value, such as "unavailable".
         let last_num = raw.last().and_then(|s| s.val.num());
-        let hold_to = end.min(crate::now_ms());
-        if let (Some(v), Some(last)) = (last_num, line.points.last().copied())
-            && (last[0] as Ms) < hold_to
+        if let (Some(hold_to), Some(v), Some(last)) = (
+            hold_to.map(|t| t.min(end)),
+            last_num,
+            line.points.last().copied(),
+        ) && (last[0] as Ms) < hold_to
         {
             line.points.push([hold_to as f64, v, v, v]);
         }
