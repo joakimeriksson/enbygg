@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Formatting
+        run: cargo fmt --all --check
+      - name: Architecture (layers, I/O-free crates, plugin naming)
+        run: python3 scripts/check-architecture.py
+      - name: Lints
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Plugins for WebAssembly (the host tests then also run them sandboxed)
+        run: scripts/build-plugins.sh
+      - name: Lints for WebAssembly
+        run: cargo clippy --target wasm32-unknown-unknown -p enbygg-rules-wasm $(for d in plugins/*/; do printf -- '-p enbygg-plugin-%s ' "$(basename "$d")"; done) -- -D warnings
+      - name: Tests
+        run: cargo test --workspace
+      - name: Smallest build (no plugins, no WebAssembly runtime)
+        run: RUSTFLAGS="-D warnings" cargo check -p enbygg --no-default-features
+      - name: Playground editor matches the PLC page
+        run: |
+          scripts/build-playground.sh
+          git diff --exit-code docs/play/editor.js

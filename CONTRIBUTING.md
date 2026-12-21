@@ -1,0 +1,129 @@
+# Contributing to enbygg
+
+Thanks for helping. enbygg is a small, fast home automation server in Rust that speaks Home
+Assistant's API. This page covers how to build and test it, where code goes, and the rules that
+keep the design intact. The reasons behind the design are in [docs/design.md](docs/design.md);
+[docs/architecture.md](docs/architecture.md) has the picture.
+
+## Setting up
+
+You need Rust 1.88 or newer, and the WebAssembly target for the plugins and the playground:
+
+```sh
+rustup target add wasm32-unknown-unknown
+scripts/fetch-frontend.sh          # the official HA frontend, into .cache/ (once)
+cargo run --release                # http://localhost:8123; the first start prints the login
+```
+
+Your server's settings, rules and history live in `config/`, which is never committed.
+
+## Before you push
+
+CI runs exactly these, and a pull request must pass all of them:
+
+```sh
+cargo fmt --all
+python3 scripts/check-architecture.py
+cargo clippy --workspace --all-targets -- -D warnings
+scripts/build-plugins.sh           # also lets the host tests run the plugins sandboxed
+cargo test --workspace
+cargo check -p enbygg --no-default-features
+```
+
+If you change the PLC page's editor, run `scripts/build-playground.sh` too, so the playground on
+the docs site gets the same highlighting and help.
+
+## Where code goes
+
+The crates form layers. A crate may only depend on the crates below it in this table; the
+architecture check enforces it.
+
+| Layer | Crates | May depend on |
+|---|---|---|
+| Binary | `enbygg` | everything; nothing depends on it |
+| Edge | `enbygg-ha-api` | core, history |
+| Services | `enbygg-history`, `enbygg-rules` (its `server` feature), `enbygg-plugin-host`, `enbygg-demo` | core; the host also the plugin SDK |
+| Kernel | `enbygg-core` | `enbygg-ids` |
+| Languages | `enbygg-rules` (without `server`), `enbygg-rules-dsl`, `enbygg-rules-wasm` | each other, `enbygg-ids` |
+| Plugins | `plugins/*` | `enbygg-plugin`, `enbygg-mqtt`, `enbygg-modbus` |
+| Pure | `enbygg-plugin`, `enbygg-mqtt`, `enbygg-modbus`, `enbygg-ids` | nothing in enbygg |
+| Network | `enbygg-mqtt-broker` | `enbygg-mqtt` |
+
+Where to put something:
+
+- **Support for a device or service:** a plugin. Read [docs/writing-plugins.md](docs/writing-plugins.md).
+- **A new kind of entity** (climate, cover): a typed domain in `enbygg-core/src/domains/`, and an
+  entity kind in the plugin SDK so plugins can use it.
+- **Something the rules languages can say:** `enbygg-rules-dsl` for `.rules`, `enbygg-rules` for
+  Structured Text. Both compile to the same program, so engine features work for both.
+- **A Home Assistant API command** the frontend or apps need: `enbygg-ha-api`.
+- **enbygg's own pages** (Graphs, PLC, heat pump) and their `/api/enbygg/…` endpoints: for now
+  also `enbygg-ha-api`, but they may only use the kernel's public API and services, never HA
+  internals of the edge.
+- **A new crate:** add it to `ALLOWED` in `scripts/check-architecture.py`, and say in the pull
+  request which layer it is in and why.
+
+## Rules the design depends on
+
+- **Plugins and the pure crates do no I/O.** No `std::net`, `std::fs`, threads, `tokio` or the
+  system clock. They react to events and return actions; the host does the I/O. This is what lets
+  the same plugin run built in, sandboxed and in tests, and the protocol crates run on an ESP32.
+- **Parts talk through the kernel.** The event bus, the state machine and services are the only
+  paths between components. The web pages reach the rules engine through its `rules.*` services,
+  for example, not through its types.
+- **Home Assistant JSON only at the edge.** Integrations describe typed state; the typed domains in
+  the kernel build HA's state strings and attributes, and `enbygg-ha-api` serialises them.
+- **Internal consumers never lose events.** The rules engine and history subscribe losslessly; API
+  clients subscribe lossy and resync if they fall behind.
+- **Everything optional is a feature** on the `enbygg` binary, so a small build only compiles what
+  it uses. `--no-default-features` must always build.
+- **No `unwrap()` outside tests,** and no `unsafe` except the WebAssembly glue in the plugin SDK and
+  `enbygg-rules-wasm`. Data from the network or a device is never trusted: bound its size, handle
+  every error.
+- **Rules behave like a PLC.** Structured Text follows IEC 61131-3, including timer and edge
+  semantics. The event-driven engine must give the same results as scanning every cycle; the
+  equivalence tests in `enbygg-rules` check that, so add to them when you change the engine.
+- **Don't copy Home Assistant's bad parts.** Speak its API so its frontend and apps work, but
+  leave out what makes it hard to use (Jinja templates, YAML automations). Build what its users ask
+  for and never get.
+
+## Tests
+
+- **Plugins:** `enbygg_plugin::testing::Harness`, with replies recorded from a real device.
+- **Rules:** a test for each language feature in its crate; an engine change also needs an
+  equivalence test (event-driven versus cyclic).
+- **History:** in `enbygg-history`, with explicit timestamps rather than the real clock.
+- **API:** in `enbygg-ha-api`; the end-to-end checks against the real HA frontend are in
+  [tests/e2e](tests/e2e).
+
+Tests never need the internet or real devices. A test that needs a port binds to port 0.
+
+## Writing for users
+
+Log messages, errors and UI text are read by people who are not developers:
+
+- Say what happened and what to do: "set `host` to the plug's address", not "missing field".
+- Name things the way the user sees them: the device's name, the setting in `enbygg.toml`.
+- One warning when something breaks and one line when it works again, not a message per retry.
+- Never log passwords, tokens or keys.
+
+A new plugin or setting gets a section in the README; a change to a rules language also updates
+[docs/tutorial.md](docs/tutorial.md).
+
+## Commits and pull requests
+
+- One change per pull request, with tests and docs in the same one.
+- Commit messages: a short summary of what changed for the user ("Shelly plugin: plugs, relays
+  and meters over their local API"), then why, if that isn't obvious.
+- Larger changes to the design: open an issue first, and update `docs/design.md` in the pull
+  request.
+
+## Security
+
+Never commit `config/`, tokens, passwords or addresses from your own network; tests use made-up
+values. Report a security problem privately, through the repository's Security tab ("Report a
+vulnerability"), not in a public issue.
+
+## License
+
+enbygg is Apache-2.0. By contributing you agree that your contribution is licensed the same way.

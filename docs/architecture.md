@@ -3,7 +3,7 @@
 One Rust binary that speaks Home Assistant's API. The official frontend sits on top, a small kernel
 in the middle, and the rules engine and plugins hang off its event bus.
 
-![enbygg architecture: clients on top talk to one enbygg binary over HA's WebSocket and REST API. Inside, the API edge calls the kernel; the kernel's event bus connects the state machine, services, registries and typed domains to the rules engine and the plugin host. Plugins talk to a P1 meter and an IKEA DIRIGERA hub; registries are saved to config/.storage. MQTT is next.](architecture.svg)
+![enbygg architecture: clients on top talk to one enbygg binary over HA's WebSocket and REST API. Inside, the API edge calls the kernel; the kernel's event bus connects the state machine, services, registries and typed domains to the rules engine and the plugin host. Plugins talk to a P1 meter and an IKEA DIRIGERA hub; registries are saved to config/.storage. ESPHome and Matter are next.](architecture.svg)
 
 Everything inside the rust outline is one process. The event bus is the only path between the
 parts: the frontend, the rules engine and the plugins all see the same state changes, in the same
@@ -23,14 +23,17 @@ are in [design.md](design.md).
     that call instead of a crash. Area and device targets expand to their entities.
   - **Registries.** Entities, devices and areas, with the names and rooms you give them, saved in
     HA's own `.storage` format a second after a change.
-  - **Typed domains.** Light, switch, sensor, binary_sensor and sun check their inputs and build
-    HA's attributes, so integrations never write HA JSON by hand.
+  - **Typed domains.** Light, switch, sensor, binary_sensor, select, notify and sun check their
+    inputs and build HA's attributes, so integrations never write HA JSON by hand.
   - **Event bus.** Lossy, bounded channels for API clients (one that falls behind resyncs);
     lossless, ordered channels for the rules engine.
 - **Rules** (`enbygg-rules`, `enbygg-rules-dsl`): `.rules` files and IEC 61131-3 Structured Text
   (`.st`) compile to one program format. The engine keeps the standard's timer and edge semantics,
   but runs a program only when something it reads changes, with all timers in one queue. Rules
   show up as `automation.*` entities.
+- **History** (`enbygg-history`): records every change in a compressed store with a size budget,
+  keeps raw readings for 30 days, then 5-minute and hourly averages. It answers HA's history,
+  statistics and energy commands, and draws enbygg's Graphs page with configurable downsampling.
 - **Plugin host** (`enbygg-plugin-host`): runs plugins built in (native Rust) or sandboxed
   (WebAssembly, from the same source). A plugin only reacts to events and asks for actions; the
   host does all network I/O, allows only the hosts the plugin declares, caps a sandboxed plugin at
@@ -40,11 +43,11 @@ are in [design.md](design.md).
 
 | | |
 |---|---|
-| **6.4 MB** | release binary, both plugins and the WebAssembly runtime included |
-| **9 MiB** | memory while serving the frontend and reading two meters |
+| **7.2 MB** | release binary, with eight plugins, history and the WebAssembly runtime |
+| **9 MiB** | memory while serving the frontend and reading two meters (M1 build) |
 | **~1 µs** | from a state change to a rule's command, with 1 to 10,000 rules |
 | **63 µs / 1.4 ms** | per P1 telegram, built in / sandboxed |
-| **125** | tests, plus end-to-end runs against the real HA frontend |
+| **232** | tests, plus end-to-end runs against the real HA frontend |
 
 Measured on a MacBook with release builds; Raspberry Pi numbers are still to come. Home Assistant
 itself used about 200 to 320 MiB in the other projects' tests.
@@ -75,14 +78,20 @@ itself used about 200 to 320 MiB in the other projects' tests.
 |---|---|---|
 | `enbygg` | The binary: config, command line, starts everything, saves on shutdown | done |
 | `enbygg-core` | Kernel: event bus, state machine, services, registries, typed domains | done |
-| `enbygg-ha-api` | HA's WebSocket and REST APIs, login, frontend files, Settings pages | done |
+| `enbygg-ha-api` | HA's WebSocket and REST APIs, login, frontend files, Settings pages; enbygg's own pages | done |
+| `enbygg-history` | History store, downsampling, statistics, energy, graphs | done |
 | `enbygg-rules` | Rules engine with IEC 61131-3 Structured Text and standard timers | done |
 | `enbygg-rules-dsl` | The readable `.rules` language, compiled to the same programs | done |
+| `enbygg-rules-wasm` | The same engine in the browser, for the playground | done |
 | `enbygg-plugin` | Plugin SDK: events in, requests out, no I/O of its own | done |
 | `enbygg-plugin-host` | Runs plugins natively or in WebAssembly, does their networking | done |
-| `plugins/p1`, `plugins/dirigera` | Example plugins: P1/HAN meter over TCP, IKEA DIRIGERA hub | done |
-| `plugins/zigbee2mqtt`, `enbygg-mqtt`, `enbygg-mqtt-broker` | Zigbee devices through Zigbee2MQTT's device list, and a built-in MQTT broker | done |
-| `plugins/modbus`, `enbygg-modbus` | Modbus devices described by profiles; the protocol crate also builds for ESP32 | done |
-| `enbygg-recorder` | History: SQLite on a Pi, a ring buffer on tiny boards | planned |
+| `plugins/*` | P1 meters, DIRIGERA, Hue, Zigbee2MQTT, MQTT devices, Modbus, Shelly, ntfy | done |
+| `enbygg-mqtt`, `enbygg-mqtt-broker` | MQTT packets without I/O, and a built-in broker | done |
+| `enbygg-modbus` | Modbus frames without I/O or `std`; also builds for ESP32 firmware | done |
+| process plugins | Plugins as separate programs (Python, Node), same events and actions | planned |
+| ESPHome, Matter | Native protocol support | planned |
 
-Figures are from the M1 build of December 2026.
+The rules for which crate may use which, and where new code goes, are in
+[CONTRIBUTING.md](https://github.com/joakimeriksson/enbygg/blob/main/CONTRIBUTING.md).
+
+Figures are from December 2026. The diagram above predates the history store and the newer plugins.

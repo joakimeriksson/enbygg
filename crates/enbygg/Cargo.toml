@@ -7,7 +7,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [features]
-default = ["demo", "dirigera", "hue", "zigbee2mqtt", "mqtt", "p1", "modbus", "ntfy", "shelly", "wasm"]
+default = ["demo", "dirigera", "hue", "zigbee2mqtt", "mqtt", "p1", "modbus", "ntfy", "shelly", "broker", "wasm"]
 demo = ["dep:enbygg-demo"]
 # Built-in plugins.
 dirigera = ["dep:enbygg-plugin-dirigera"]
@@ -16,9 +16,10 @@ p1 = ["dep:enbygg-plugin-p1"]
 modbus = ["dep:enbygg-plugin-modbus"]
 ntfy = ["dep:enbygg-plugin-ntfy"]
 shelly = ["dep:enbygg-plugin-shelly"]
-# Zigbee devices through Zigbee2MQTT, and the built-in MQTT broker.
-zigbee2mqtt = ["dep:enbygg-plugin-zigbee2mqtt", "dep:enbygg-mqtt-broker"]
+zigbee2mqtt = ["dep:enbygg-plugin-zigbee2mqtt"]
 mqtt = ["dep:enbygg-plugin-mqtt"]
+# The built-in MQTT broker, for Zigbee2MQTT and other MQTT devices.
+broker = ["dep:enbygg-mqtt-broker"]
 # Running `.wasm` plugins (wasmi).
 wasm = ["enbygg-plugin-host/wasm"]
 

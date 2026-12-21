@@ -410,29 +410,40 @@ scripts/build-plugins.sh                    # dist/plugins/*.wasm
 
 | Crate | What it is |
 |---|---|
-| `crates/enbygg-core` | Kernel: event bus, state machine, services, entity registry, typed domains |
-| `crates/enbygg-ha-api` | HA WebSocket and REST APIs, auth, frontend serving |
+| `crates/enbygg` | The binary: config, command line, wiring; every optional part is a feature |
+| `crates/enbygg-core` | Kernel: event bus, state machine, services, registries, typed domains |
+| `crates/enbygg-ids` | Entity ids and slugs, shared by the kernel and the rules languages |
+| `crates/enbygg-ha-api` | HA WebSocket and REST APIs, login, frontend files; enbygg's Graphs, PLC and heat-pump pages |
 | `crates/enbygg-history` | History: compressed time-series store, downsampling, size budget, statistics, graph queries |
 | `crates/enbygg-rules` | Rules engine: Structured Text compiler, bytecode VM, IEC function blocks and tasks, runner |
 | `crates/enbygg-rules-dsl` | The `.rules` language, translated to Structured Text |
+| `crates/enbygg-rules-wasm` | The rules engine for the browser: the docs site's playground |
 | `crates/enbygg-plugin` | Plugin SDK: events, actions, entity types, test harness, WebAssembly export |
 | `crates/enbygg-plugin-host` | Runs plugins natively or in wasmi; network with manifest checks and pinned TLS; supervision |
+| `crates/enbygg-mqtt` | MQTT 3.1.1 packets and topic filters, no I/O (shared by broker and plugins) |
+| `crates/enbygg-mqtt-broker` | The built-in MQTT broker |
+| `crates/enbygg-modbus` | Modbus RTU and TCP frames, no I/O or `std` (also for ESP32 firmware) |
+| `crates/enbygg-demo` | Demo lights, switch, sensors, person and `notify.phone`; the reference integration |
 | `plugins/p1` | P1/HAN electricity meters (DSMR telegrams over TCP) |
 | `plugins/dirigera` | IKEA DIRIGERA hub: pairing, devices, live events |
 | `plugins/hue` | Philips Hue Bridge (API v2): pairing, lights and sensors, live event stream |
 | `plugins/zigbee2mqtt` | Zigbee devices through Zigbee2MQTT's own device list |
-| `crates/enbygg-mqtt` | MQTT 3.1.1 packets and topic filters, no I/O (shared by broker and plugin) |
-| `crates/enbygg-mqtt-broker` | The built-in MQTT broker |
-| `crates/enbygg-demo` | Demo lights, switch, sensors, person and `notify.phone`; the reference integration |
-| `crates/enbygg` | The binary |
+| `plugins/mqtt` | Devices that announce themselves over MQTT (HA discovery) |
+| `plugins/modbus` | Modbus devices described by profiles (Systemair SAVE included) |
+| `plugins/shelly` | Shelly plugs, relays and meters over their local API, all generations |
+| `plugins/ntfy` | Phone notifications through ntfy |
 
 ## Development
 
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the full checklist and where code goes, and
+[docs/writing-plugins.md](docs/writing-plugins.md) to add a device.
+
 ```sh
 cargo test --workspace
-cargo clippy --workspace --all-targets
+cargo clippy --workspace --all-targets -- -D warnings
+python3 scripts/check-architecture.py   # the crate layers, I/O-free crates, plugin naming
+scripts/build-plugins.sh                # WebAssembly plugins; the host tests then also run them sandboxed
 cargo run --release -p enbygg-rules --example bench   # rules engine timing
-scripts/build-plugins.sh   # WebAssembly plugins; the host tests then also run them sandboxed
 ```
 
 End-to-end checks against a running server are in [tests/e2e](tests/e2e).

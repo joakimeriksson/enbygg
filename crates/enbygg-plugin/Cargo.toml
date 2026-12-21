@@ -20,4 +20,4 @@ getrandom.workspace = true
 unsafe_code = "deny"
 
 [lints.clippy]
-unwrap_used = "warn"
+unwrap_used = "deny"

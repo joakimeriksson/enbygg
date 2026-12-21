@@ -50,8 +50,9 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["f
 unsafe_code = "forbid"
 
 [workspace.lints.clippy]
-# Becomes "deny" in M1 (docs/design.md §4).
-unwrap_used = "warn"
+# No unwrap() outside tests (docs/design.md §4); use ?, a default, or expect() with a reason
+# when it truly cannot fail.
+unwrap_used = "deny"
 
 [profile.release]
 opt-level = "s"

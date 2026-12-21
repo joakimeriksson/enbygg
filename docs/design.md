@@ -71,7 +71,7 @@ Python integrations in-process.
 │                 entity registry · domain components (light, …) │
 ├──────────────┬──────────────────────┬──────────────────────────┤
 │ native crates│ WASM plugin host     │ process plugin host      │
-│ (features)   │ (wasmi, capabilities)│ (JSON-RPC, hars-compat)  │
+│ (features)   │ (wasmi, capabilities)│ (JSON lines, planned)    │
 │ demo, mqtt,  │ long tail, sandboxed │ Python/Node/heavy code   │
 │ esphome, …   │                      │                          │
 └──────────────┴──────────────────────┴──────────────────────────┘
@@ -89,14 +89,17 @@ Python integrations in-process.
 | `plugins/zigbee2mqtt`, `enbygg-mqtt`, `enbygg-mqtt-broker` | Zigbee2MQTT as a plugin (its own device list, no templates), the MQTT protocol without I/O, and a built-in broker | M1 (done) |
 | `enbygg-plugin` | Plugin SDK: events, actions, typed entities, test harness, WebAssembly export (§6) | done |
 | `enbygg-plugin-host` | Runs plugins natively or in wasmi; manifest-checked network, pinned TLS, supervision (§6) | done |
-| `plugins/p1`, `plugins/dirigera` | Example plugins: P1/HAN meters, IKEA DIRIGERA (§6) | done |
+| `plugins/p1`, `plugins/dirigera`, `plugins/hue`, `plugins/shelly`, `plugins/mqtt`, `plugins/ntfy` | Plugins: P1/HAN meters, IKEA DIRIGERA, Philips Hue, Shelly, MQTT discovery devices, ntfy notifications (§6) | done |
 | `plugins/modbus`, `enbygg-modbus` | Modbus devices from profiles, and the Modbus protocol without I/O or `std` (also for ESP32 firmware) (§6) | done |
+| `enbygg-ids` | Entity ids and slugs, shared by the kernel and the rules languages (so the languages build without the kernel) | done |
+| `enbygg-rules-wasm` | The rules engine for the browser (the docs site's playground) | done |
 | process runtime | Plugins as separate processes, same events and actions as JSON lines | M2 |
 | `enbygg-history` | History: a compressed time-series store with downsampling and a size budget; HA's history, statistics and energy commands; graphs (§8) | done |
 | `enbygg-esphome`, `enbygg-matter` | Native integrations | M3 |
 
 Every optional crate sits behind a Cargo feature on the `enbygg` binary, so an embedded build
-compiles only what it uses.
+compiles only what it uses. Which crate may depend on which is fixed in CONTRIBUTING.md and checked
+by `scripts/check-architecture.py` in CI.
 
 ## 4. Kernel (`enbygg-core`)
 
@@ -144,8 +147,7 @@ state to HA's state string and attributes in one place, so every integration get
 
 ### Robustness rules
 
-- No `unwrap()` on data from the network or devices. Clippy's `unwrap_used` is a warning now and
-  becomes an error in M1.
+- No `unwrap()` outside tests: Clippy's `unwrap_used` is denied for the whole workspace.
 - Each integration runs as supervised tasks. On failure its entities become `unavailable` and it is
   restarted on HA's backoff ladder (5 s doubling to 600 s).
 - Bounded buffers everywhere data crosses a trust boundary: WebSocket frames, plugin messages, the

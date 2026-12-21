@@ -423,7 +423,7 @@ async fn run(args: Args) -> Result<(), String> {
         enbygg_demo::setup(&hass).map_err(|e| format!("demo: {e}"))?;
     }
 
-    #[cfg(feature = "zigbee2mqtt")]
+    #[cfg(feature = "broker")]
     let broker = if config.mqtt.broker && !args.safe_mode {
         Some(start_broker(&config.mqtt, &config_dir).await?)
     } else {
@@ -431,23 +431,27 @@ async fn run(args: Args) -> Result<(), String> {
     };
 
     if !args.safe_mode {
-        let (mut specs, errors) = plugin_instances(&config, &config_dir);
+        let (specs, errors) = plugin_instances(&config, &config_dir);
         for e in errors {
             tracing::error!("enbygg.toml: {e}");
         }
-        #[cfg(feature = "zigbee2mqtt")]
-        if let Some((_, client)) = &broker
-            && !specs
-                .iter()
-                .any(|s| s.factory.manifest().id == "zigbee2mqtt")
-        {
-            // Zigbee2MQTT on enbygg's own broker needs no [[plugin]] section.
-            specs.push(enbygg_plugin_host::InstanceSpec {
-                id: "zigbee2mqtt".into(),
-                factory: enbygg_plugin_host::native::<enbygg_plugin_zigbee2mqtt::Zigbee2Mqtt>(),
-                config: client.clone(),
-            });
-        }
+        #[cfg(all(feature = "broker", feature = "zigbee2mqtt"))]
+        let specs = {
+            let mut specs = specs;
+            if let Some((_, client)) = &broker
+                && !specs
+                    .iter()
+                    .any(|s| s.factory.manifest().id == "zigbee2mqtt")
+            {
+                // Zigbee2MQTT on enbygg's own broker needs no [[plugin]] section.
+                specs.push(enbygg_plugin_host::InstanceSpec {
+                    id: "zigbee2mqtt".into(),
+                    factory: enbygg_plugin_host::native::<enbygg_plugin_zigbee2mqtt::Zigbee2Mqtt>(),
+                    config: client.clone(),
+                });
+            }
+            specs
+        };
         for spec in specs {
             enbygg_plugin_host::start(&hass, spec, &config_dir.join(".storage"));
         }
@@ -500,7 +504,7 @@ async fn run(args: Args) -> Result<(), String> {
     if let Some(h) = &history {
         h.flush();
     }
-    #[cfg(feature = "zigbee2mqtt")]
+    #[cfg(feature = "broker")]
     if let Some((b, _)) = &broker {
         b.flush();
     }
@@ -508,7 +512,7 @@ async fn run(args: Args) -> Result<(), String> {
 }
 
 /// Start the built-in broker. Returns it and the config for enbygg's own MQTT client.
-#[cfg(feature = "zigbee2mqtt")]
+#[cfg(feature = "broker")]
 async fn start_broker(
     section: &MqttSection,
     config_dir: &Path,

@@ -1,11 +1,16 @@
 #!/bin/sh
-# Build the example plugins for WebAssembly, into dist/plugins/.
+# Build every plugin in plugins/ for WebAssembly, into dist/plugins/<name>.wasm.
 #   rustup target add wasm32-unknown-unknown   (once)
+# A plugin in plugins/<name> is the package enbygg-plugin-<name>; nothing here needs editing
+# when one is added.
 set -eu
 cd "$(dirname "$0")/.."
-cargo build --profile wasm --target wasm32-unknown-unknown -p enbygg-plugin-p1 -p enbygg-plugin-dirigera -p enbygg-plugin-hue -p enbygg-plugin-zigbee2mqtt -p enbygg-plugin-modbus -p enbygg-plugin-ntfy -p enbygg-plugin-mqtt -p enbygg-plugin-shelly
+names=$(for d in plugins/*/Cargo.toml; do basename "$(dirname "$d")"; done)
+pkgs=$(for n in $names; do printf -- '-p enbygg-plugin-%s ' "$n"; done)
+# shellcheck disable=SC2086
+cargo build --profile wasm --target wasm32-unknown-unknown $pkgs
 mkdir -p dist/plugins
-for p in p1 dirigera hue zigbee2mqtt mqtt modbus ntfy shelly; do
-  cp "target/wasm32-unknown-unknown/wasm/enbygg_plugin_$p.wasm" "dist/plugins/$p.wasm"
+for n in $names; do
+  cp "target/wasm32-unknown-unknown/wasm/enbygg_plugin_$(echo "$n" | tr - _).wasm" "dist/plugins/$n.wasm"
 done
 ls -l dist/plugins
