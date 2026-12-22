@@ -121,6 +121,9 @@ pub struct InstanceInfo {
 #[derive(Default)]
 pub struct Engine {
     units: Vec<UnitState>,
+    /// Write every output on the first scan, off as well as on, as a PLC writes its output
+    /// image. Off by default: enbygg restarting must not switch off what someone turned on.
+    full_output_image: bool,
     entities: Entities,
     /// RETAIN values to restore when a unit is loaded for the first time: `unit/instance/path`.
     retained: HashMap<String, Value>,
@@ -244,6 +247,12 @@ fn key(unit: &str, inst: &str) -> String {
 impl Engine {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Write every output on a program's first scan, as a PLC does, instead of only switching
+    /// things on. For PLC nodes, whose outputs are the program's own.
+    pub fn set_full_output_image(&mut self, on: bool) {
+        self.full_output_image = on;
     }
 
     /// Values of RETAIN variables saved by a previous run, restored on cold start.
@@ -776,6 +785,7 @@ impl Engine {
                 inst.last_out[i].as_ref(),
                 first,
                 self.entities.get(inst.out_ids[i]),
+                self.full_output_image,
             ) {
                 out.push(req);
             }
@@ -792,6 +802,7 @@ impl Engine {
                 u.last_global_out[i].as_ref(),
                 u.last_global_out[i].is_none(),
                 self.entities.get(u.gout_ids[i]),
+                self.full_output_image,
             ) {
                 out.push(req);
             }
@@ -835,6 +846,20 @@ impl Engine {
             }
         }
         false
+    }
+
+    /// Forget what every output was last written as, so the next scan writes them all again:
+    /// for when something outside the program changed them, like a PLC node setting its outputs
+    /// to their safe values while stopped.
+    pub fn rewrite_outputs(&mut self, now: i64) {
+        for u in &mut self.units {
+            for i in &mut u.instances {
+                i.last_out.iter_mut().for_each(|v| *v = None);
+                i.dirty = true;
+                i.next_due = i.next_due.min(now);
+            }
+        }
+        self.reindex();
     }
 
     /// Run a program instance on the next `run`, regardless of its task (`automation.trigger`).
@@ -1355,6 +1380,7 @@ fn output_request(
     last: Option<&Value>,
     first: bool,
     current: Option<&EntityValue>,
+    full_image: bool,
 ) -> Option<ServiceRequest> {
     if last == Some(v) {
         return None;
@@ -1367,7 +1393,7 @@ fn output_request(
         Value::Str(s) => !s.is_empty(),
         Value::Time(_) => true,
     };
-    if first || last.is_none() {
+    if !full_image && (first || last.is_none()) {
         // After a (re)start only switch things on, never off: restarting enbygg must not turn
         // off what someone switched on. Skip if the entity already matches.
         if !active {
@@ -1411,7 +1437,7 @@ fn output_request(
                 "turn_on"
             }
         }
-        ("number" | "input_number", _) => {
+        ("number" | "input_number" | "io", _) => {
             data.insert("value".into(), v.to_json());
             "set_value"
         }

@@ -417,6 +417,7 @@ scripts/build-plugins.sh                    # dist/plugins/*.wasm
 | `crates/enbygg-history` | History: compressed time-series store, downsampling, size budget, statistics, graph queries |
 | `crates/enbygg-rules` | Rules engine: Structured Text compiler, bytecode VM, IEC function blocks and tasks, runner |
 | `crates/enbygg-rules-dsl` | The `.rules` language, translated to Structured Text |
+| `crates/enbygg-plc-node` | A PLC node's logic (ESP32): deployed programs, direct I/O, safe outputs, signed MQTT; no I/O of its own |
 | `crates/enbygg-rules-wasm` | The rules engine for the browser: the docs site's playground |
 | `crates/enbygg-plugin` | Plugin SDK: events, actions, entity types, test harness, WebAssembly export |
 | `crates/enbygg-plugin-host` | Runs plugins natively or in wasmi; network with manifest checks and pinned TLS; supervision |

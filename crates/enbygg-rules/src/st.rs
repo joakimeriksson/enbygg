@@ -40,6 +40,8 @@ enum Tok {
     Lit(Literal),
     /// Raw pragma text between the braces.
     Pragma(String),
+    /// A direct address after `AT`, as written: `%IX0.3`, `%QW1`.
+    Direct(String),
     Assign,    // :=
     Arrow,     // =>
     Range,     // ..
@@ -165,11 +167,12 @@ impl<'a> Lexer<'a> {
                         b'(' | b')' | b'[' | b']' | b',' | b';' | b'+' | b'-' | b'/' | b'&'
                         | b'#' => Tok::Sym(c as char),
                         b'%' => {
-                            return err(
-                                span,
-                                "direct addresses (%I, %Q, %M) are not supported: bind the \
-                                 variable to an entity with {entity '...'}",
-                            );
+                            let start = self.pos;
+                            while self.peek(0).is_ascii_alphanumeric() || self.peek(0) == b'.' {
+                                self.bump();
+                            }
+                            let text = String::from_utf8_lossy(&self.src[start..self.pos]);
+                            Tok::Direct(format!("%{}", text.to_ascii_uppercase()))
                         }
                         _ => {
                             return err(span, format!("unexpected character `{}`", c as char));
@@ -460,6 +463,67 @@ pub fn parse(src: &str) -> Result<Unit, ParseError> {
     Parser { tokens, pos: 0 }.unit()
 }
 
+/// The node-local entity a direct address binds to: `%IX0.3` is `io.ix0_3`, `%QW1` is `io.qw1`.
+/// A PLC node maps these to its pins; the server has none. Bit addresses (`X`, or no size) need
+/// a BOOL, word addresses (`W`) a number.
+pub fn direct_entity(addr: &str, ty: &TypeRef) -> Result<String, String> {
+    let usage = "a direct address is %I (input) or %Q (output), then X for a bit or W for a word, \
+                 then its number: %IX0.3, %QX1.0, %IW2";
+    let rest = addr.strip_prefix('%').unwrap_or(addr);
+    let mut chars = rest.chars();
+    let area = chars.next().ok_or_else(|| usage.to_string())?;
+    if area == 'M' {
+        return Err("memory addresses (%M) are not supported: use a VAR RETAIN variable".into());
+    }
+    if area != 'I' && area != 'Q' {
+        return Err(usage.into());
+    }
+    let tail: String = chars.collect();
+    let (size, number) = match tail.chars().next() {
+        Some(c) if c.is_ascii_digit() => ('X', tail.as_str()),
+        Some(c @ ('X' | 'W')) => (c, &tail[1..]),
+        Some('B' | 'D' | 'L') => {
+            return Err("only bit (X) and word (W) addresses are supported".into());
+        }
+        _ => return Err(usage.into()),
+    };
+    let parts: Vec<&str> = number.split('.').collect();
+    let valid = |p: &&str| !p.is_empty() && p.len() <= 4 && p.bytes().all(|b| b.is_ascii_digit());
+    let ok = match size {
+        'X' => parts.len() <= 2 && parts.iter().all(valid),
+        _ => parts.len() == 1 && parts.iter().all(valid),
+    };
+    if !ok {
+        return Err(usage.into());
+    }
+    let ty_name = match ty {
+        TypeRef::Named(n) => n.to_ascii_uppercase(),
+        TypeRef::Array { .. } => {
+            return Err("a direct address needs a single value, not an array".into());
+        }
+    };
+    let numeric = [
+        "INT", "UINT", "DINT", "UDINT", "SINT", "USINT", "WORD", "REAL", "LREAL",
+    ];
+    match size {
+        'X' if ty_name != "BOOL" => {
+            return Err(format!("{addr} is a bit: declare it BOOL, not {ty_name}"));
+        }
+        'W' if !numeric.contains(&ty_name.as_str()) => {
+            return Err(format!(
+                "{addr} is a word: declare it INT, WORD or REAL, not {ty_name}"
+            ));
+        }
+        _ => {}
+    }
+    Ok(format!(
+        "io.{}{}{}",
+        area.to_ascii_lowercase(),
+        size.to_ascii_lowercase(),
+        parts.join("_")
+    ))
+}
+
 /// Parse a single ST expression (used by `{expr ...}` pragmas and tests).
 pub fn parse_expr(src: &str) -> Result<Expr, ParseError> {
     let tokens = Lexer::new(src).tokens()?;
@@ -640,6 +704,7 @@ impl Parser {
             Tok::Ident(w) => format!("`{w}`"),
             Tok::Lit(l) => format!("`{}`", l.as_text()),
             Tok::Pragma(_) => "a pragma".into(),
+            Tok::Direct(a) => format!("`{a}`"),
             Tok::Assign => "`:=`".into(),
             Tok::Arrow => "`=>`".into(),
             Tok::Range => "`..`".into(),
@@ -832,16 +897,35 @@ impl Parser {
             while self.eat_sym(',') {
                 names.push(self.ident()?);
             }
-            if self.is_kw("AT") {
-                return err(
-                    self.span(),
-                    "direct addresses (AT %I...) are not supported: bind the variable to an \
-                     entity with {entity '...'}",
-                );
+            let mut at = None;
+            if self.eat_kw("AT") {
+                let aspan = self.span();
+                let Tok::Direct(addr) = self.peek().clone() else {
+                    return err(aspan, "write a direct address after AT, e.g. AT %IX0.0");
+                };
+                self.next();
+                if names.len() > 1 {
+                    return err(
+                        aspan,
+                        "AT gives one variable an address: declare them one by one",
+                    );
+                }
+                at = Some((addr, aspan));
             }
             self.expect_sym(':')?;
             let ty = self.type_ref()?;
             let mut pragmas = std::mem::take(&mut pending);
+            if let Some((addr, aspan)) = at {
+                let entity = direct_entity(&addr, &ty).map_err(|m| ParseError {
+                    span: aspan,
+                    message: m,
+                })?;
+                pragmas.push(Pragma {
+                    name: "entity".into(),
+                    args: vec![PragmaArg::Value(Literal::Str(entity))],
+                    span: aspan,
+                });
+            }
             pragmas.extend(self.pragmas()?);
             let init = if self.peek() == &Tok::Assign {
                 self.next();
@@ -1550,11 +1634,38 @@ mod tests {
     fn helpful_errors() {
         let e = parse("PROGRAM p VAR x : INT; END_VAR x = 1; END_PROGRAM").unwrap_err();
         assert!(e.message.contains(":="), "{e}");
-        let e = parse("PROGRAM p VAR x AT %IX0.0 : BOOL; END_VAR END_PROGRAM").unwrap_err();
-        assert!(e.message.contains("entity"), "{e}");
+        let e = parse("PROGRAM p VAR x AT %IW0 : BOOL; END_VAR END_PROGRAM").unwrap_err();
+        assert!(e.message.contains("is a word"), "{e}");
         let e = parse("PROGRAM p\n IF x THEN y := 1; END_PROGRAM").unwrap_err();
         assert!(e.message.contains("END_IF"), "{e}");
         assert_eq!(e.span.line, 2);
+    }
+
+    #[test]
+    fn direct_addresses_bind_to_node_io() {
+        let unit = parse(
+            "PROGRAM p VAR door AT %IX0.3 : BOOL; heater AT %qx1.0 : BOOL; level AT %IW2 : INT;
+             bit AT %I5 : BOOL; END_VAR END_PROGRAM",
+        )
+        .unwrap();
+        let vars = &unit.pous[0].vars[0].vars;
+        let entity = |i: usize| vars[i].pragmas[0].first().unwrap();
+        assert_eq!(entity(0), "io.ix0_3");
+        assert_eq!(entity(1), "io.qx1_0");
+        assert_eq!(entity(2), "io.iw2");
+        assert_eq!(entity(3), "io.ix5");
+        for (src, want) in [
+            ("a AT %IX0.0 : INT", "is a bit"),
+            ("a AT %MW1 : INT", "VAR RETAIN"),
+            ("a AT %IB1 : INT", "only bit"),
+            ("a AT %X1 : BOOL", "%I (input)"),
+            ("a AT %IX0.1.2 : BOOL", "%I (input)"),
+            ("a, b AT %IX0.0 : BOOL", "one by one"),
+            ("a AT : BOOL", "direct address after AT"),
+        ] {
+            let e = parse(&format!("PROGRAM p VAR {src}; END_VAR END_PROGRAM")).unwrap_err();
+            assert!(e.message.contains(want), "{src}: {e}");
+        }
     }
 
     #[test]

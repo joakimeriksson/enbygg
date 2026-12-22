@@ -554,6 +554,75 @@ in the browser: `enbygg-rules` builds without its `server` feature (the runner a
 and no JavaScript glue library. The [rules playground](play/) on the docs site uses it;
 `scripts/build-playground.sh` rebuilds it into `docs/play/`.
 
+### PLC programs on ESP32 nodes
+
+A program can run on an ESP32 instead of the server: a **PLC node** with its own inputs and
+outputs (GPIO, relays, RS-485), that keeps running when the server or the network is down. It is
+edited, deployed and monitored from the same PLC page, and shows up in enbygg as a device whose
+state, scan time and faults work on dashboards and in rules.
+
+**One engine everywhere.** ESP-IDF gives Rust the full standard library on the ESP32, so the node
+runs the same compiler and engine as the server (`enbygg-rules` without `server`). A deploy sends
+the Structured Text itself, with its SHA-256, not bytecode: there is no second program format to
+keep in step, and the node can show and report exactly what it runs. The server compiles first,
+so the editor reports errors before anything is sent; a `.rules` file deploys as its translation
+to Structured Text.
+
+**Three parts, same split as the plugins.**
+
+| Part | What it does | I/O |
+|---|---|---|
+| `enbygg-plc-node` | The node's logic: protocol, program store, engine, I/O map, watchdog. Messages and pin changes in, actions out (publish, set output, save, timer) | none |
+| `firmware/plc-node` | The ESP32 shell (Rust on ESP-IDF): Wi-Fi, MQTT, GPIO, NVS, clock, status LED; C components (LVGL, drivers) through bindings | all |
+| `enbygg-plc-nodes` | The server side: finds nodes, makes them devices and entities, deploys, forwards states and calls, serves monitoring to the PLC page | MQTT client |
+
+The node logic also runs on a Mac as a simulated node (`cargo run --example sim_node`), with
+pretend pins, against a real enbygg, so everything but the shell is tested without hardware; the
+shell is tested on the ESP32-S3 in esp32sim, then on boards.
+
+**Physical I/O is IEC direct addressing.** `VAR door AT %IX0.3 : BOOL; heater AT %QX0.1 : BOOL;
+level AT %IW2 : INT; END_VAR`. The node's config maps addresses to pins (`%IX0.3 = GPIO 4, pull-up,
+inverted`, `%IW2 = ADC 1`, `%QX0.1 = GPIO 12`) and reports the map, so the editor knows which
+addresses exist and the help shows their pins. A program may also read and command enbygg
+entities as on the server; the node gets their states and sends its commands over MQTT. A program
+with direct addresses can only be deployed to a node that has them.
+
+**MQTT topics** (`enbygg/plc/<node>/…`; the node's id is its MAC):
+
+| Topic | From | Retained | Payload |
+|---|---|---|---|
+| `hello` | node | yes | name, board, firmware and engine versions, I/O map |
+| `status` | node | yes (last will: `offline`) | running, stopped, faulted or no program; program name and hash; scans, scan time average and max; last fault |
+| `program` | server | yes | name, source, hash, signature: a rebooted node gets its program back |
+| `ack` | node | no | hash, and an error if the node refused it |
+| `cmd` | server | no | run, stop, trigger, watch (variables, for a minute), write a variable, force an I/O, signed |
+| `monitor` | node | no | watched variables and I/O, about once a second while watched |
+| `call` | node | no | a service call for an entity the program declared |
+| `enbygg/state/<entity_id>` | server | yes | the states of entities some node's program reads |
+
+**Safety, as a PLC is expected to behave.**
+
+- The program and RETAIN variables are kept in flash; the node starts its program at power-on
+  without the server.
+- On a fault, a stop or a watchdog timeout every output goes to its safe value from the I/O map
+  (off unless configured). Losing the server does not stop the program; an entity input it was
+  reading becomes `unknown`, which the program can test (`{known}` bindings).
+- A new program is swapped in between two scans; RETAIN values with the same name and type carry
+  over, as on the server.
+- Forcing an I/O shows as forced in status and monitoring until it is released, and is released on
+  reboot.
+
+**Security.** A node controls real outputs, so it only accepts programs and commands signed with
+its key (HMAC-SHA256 over the payload and a counter, so a recorded message cannot be replayed).
+The key is written with the Wi-Fi settings when the node is flashed, or adopted from the first
+server that deploys after the node's button is held at power-on. Calls from a node are only
+carried out for entities its current program declared. This holds on an MQTT broker anyone on
+the network can write to.
+
+**Steps.** 1: direct addresses in the compiler, and the node logic with the simulated node.
+2: the server side, with deploy and monitoring on the PLC page. 3: the ESP32-S3 firmware, in
+esp32sim and on a board. 4: the classic ESP32 and RS-485 (Modbus master from the program).
+
 ### Ways to write rules
 
 1. **The rules DSL (`.rules`, done):** the native, readable format. One rule per idea, entities by

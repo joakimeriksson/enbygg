@@ -11,7 +11,7 @@ The short version:
   `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` before
   you finish. CI runs the same.
 - Plugins (`plugins/*`) and the pure crates (`enbygg-plugin`, `enbygg-mqtt`, `enbygg-modbus`,
-  `enbygg-ids`, the rules languages) do no I/O: no sockets, files, threads, `tokio` or system
+  `enbygg-ids`, the rules languages, `enbygg-plc-node`) do no I/O: no sockets, files, threads, `tokio` or system
   clock.
 - Components talk through the kernel's bus, states and services; don't reach into another crate's
   internals.

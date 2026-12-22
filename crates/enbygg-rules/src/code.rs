@@ -400,3 +400,27 @@ pub struct CompiledUnit {
     pub global_outputs: Vec<Binding>,
     pub instances: Vec<InstanceSpec>,
 }
+
+impl CompiledUnit {
+    /// The entities the unit reads and those it writes, each sorted and once.
+    pub fn entities(&self) -> (Vec<String>, Vec<String>) {
+        let mut inputs = std::collections::BTreeSet::new();
+        let mut outputs = std::collections::BTreeSet::new();
+        let programs = self.instances.iter().map(|i| &i.code);
+        for b in self
+            .global_inputs
+            .iter()
+            .chain(programs.clone().flat_map(|c| &c.inputs))
+        {
+            inputs.insert(b.entity.clone());
+        }
+        for b in self
+            .global_outputs
+            .iter()
+            .chain(programs.flat_map(|c| &c.outputs))
+        {
+            outputs.insert(b.entity.clone());
+        }
+        (inputs.into_iter().collect(), outputs.into_iter().collect())
+    }
+}

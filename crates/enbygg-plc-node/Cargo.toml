@@ -1,0 +1,18 @@
+[package]
+name = "enbygg-plc-node"
+description = "A PLC node's logic: runs enbygg PLC programs on an ESP32 or any device, without I/O of its own"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+enbygg-rules = { workspace = true, default-features = false }
+serde_json.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+enbygg-mqtt.workspace = true
+
+[lints]
+workspace = true

@@ -36,6 +36,7 @@ ALLOWED = {
     "enbygg-plugin-host": {"enbygg-core", "enbygg-plugin"},
     "enbygg-mqtt-broker": {"enbygg-mqtt"},
     "enbygg-demo": {"enbygg-core"},
+    "enbygg-plc-node": {"enbygg-rules"},
     # The binary wires everything together; nothing may depend on it.
     "enbygg": None,
 }
@@ -51,6 +52,7 @@ PURE = [
     ("enbygg-rules", ["--no-default-features"]),
     ("enbygg-rules-dsl", []),
     ("enbygg-rules-wasm", []),
+    ("enbygg-plc-node", []),
 ]
 IO_CRATES = {"tokio", "mio", "socket2", "hyper", "axum", "reqwest", "rustls", "tokio-tungstenite"}
 

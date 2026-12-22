@@ -443,3 +443,32 @@ END_PROGRAM
     assert_eq!(m[0]["instances"][0]["types"]["delay"], "TIME");
     assert_eq!(m[0]["instances"][0]["key"], "t/Manual");
 }
+
+#[test]
+fn direct_addresses_are_node_io() {
+    // A pump on %QX0.0 runs while the level on %IW0 is under 40, unless the stop button on
+    // %IX0.1 is pressed; a cyclic task, as on a PLC node.
+    let mut e = engine(
+        "PROGRAM Pump
+         VAR stop AT %IX0.1 : BOOL; level AT %IW0 : INT; pump AT %QX0.0 : BOOL;
+             speed AT %QW1 : INT; END_VAR
+         pump := level < 40 AND NOT stop;
+         speed := 100 - level;
+         END_PROGRAM
+         CONFIGURATION c RESOURCE r ON PLC
+           TASK t (INTERVAL := T#100ms, PRIORITY := 1);
+           PROGRAM p WITH t : Pump;
+         END_RESOURCE END_CONFIGURATION",
+    );
+    set(&mut e, "io.ix0_1", "off");
+    set(&mut e, "io.iw0", "20");
+    let out = run(&mut e, 0);
+    assert!(out.contains(&"io.turn_on io.qx0_0".to_string()), "{out:?}");
+    assert!(
+        out.contains(&r#"io.set_value io.qw1 {"value":80}"#.to_string()),
+        "{out:?}"
+    );
+    set(&mut e, "io.ix0_1", "on");
+    let out = run(&mut e, 100_000);
+    assert_eq!(out, vec!["io.turn_off io.qx0_0".to_string()]);
+}

@@ -321,6 +321,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "enbygg-plc-node"
+version = "0.1.0"
+dependencies = [
+ "enbygg-mqtt",
+ "enbygg-rules",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "enbygg-plugin"
 version = "0.1.0"
 dependencies = [
