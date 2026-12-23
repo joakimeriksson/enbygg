@@ -17,6 +17,9 @@ pub const KEYS: &[(&str, Option<&str>, bool)] = &[
     // Minutes east of UTC, and whether EU summer time applies (Sweden: 60 and 1).
     ("utc_offset", option_env!("ENBYGG_UTC_OFFSET"), false),
     ("eu_dst", option_env!("ENBYGG_EU_DST"), false),
+    // 1 turns every digital input around; 1 turns the screen upside down (boards with one).
+    ("invert_inputs", None, false),
+    ("flip_display", None, false),
 ];
 
 #[derive(Clone, Debug, Default)]

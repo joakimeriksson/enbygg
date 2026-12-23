@@ -14,6 +14,10 @@ use esp_idf_svc::hal::adc::oneshot::config::{AdcChannelConfig, Calibration};
 use esp_idf_svc::hal::adc::oneshot::{AdcChannelDriver, AdcDriver};
 use esp_idf_svc::hal::adc::{ADC1, ADCU1};
 use esp_idf_svc::hal::gpio::{Input, Output, PinDriver, Pins, Pull};
+use esp_idf_svc::hal::i2c::I2C0;
+use esp_idf_svc::hal::spi::SPI2;
+
+use crate::screen::{BoardOptions, Screen};
 
 pub const BOARD: &str = "esp32s3";
 
@@ -46,14 +50,21 @@ pub struct Board {
     inputs: Vec<DigitalIn>,
     analog: Vec<AnalogIn>,
     outputs: Vec<DigitalOut>,
+    invert: bool,
 }
 
 impl Board {
-    pub fn new(pins: Pins, adc1: ADC1<'static>) -> Result<Self, String> {
+    pub fn new(
+        pins: Pins,
+        adc1: ADC1<'static>,
+        _i2c0: I2C0<'static>,
+        _spi2: SPI2<'static>,
+        options: BoardOptions,
+    ) -> Result<Self, String> {
         let e = |e: esp_idf_svc::sys::EspError| e.to_string();
         let mut inputs = Vec::new();
         let mut input = |addr: &'static str, pin: PinDriver<'static, Input>| {
-            let value = pin.is_low();
+            let value = pin.is_low() != options.invert_inputs;
             inputs.push(DigitalIn {
                 addr,
                 pin,
@@ -104,6 +115,7 @@ impl Board {
             inputs,
             analog,
             outputs,
+            invert: options.invert_inputs,
         };
         board.read_analog();
         Ok(board)
@@ -179,7 +191,7 @@ impl Board {
     pub fn poll(&mut self, analog_too: bool) -> Vec<(String, f64)> {
         let mut changed = Vec::new();
         for p in &mut self.inputs {
-            let now = p.pin.is_low();
+            let now = p.pin.is_low() != self.invert;
             if now == p.value {
                 p.count = 0;
                 continue;
@@ -213,4 +225,7 @@ impl Board {
             }
         }
     }
+
+    /// This board has no screen.
+    pub fn show(&mut self, _screen: &Screen) {}
 }

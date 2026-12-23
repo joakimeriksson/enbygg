@@ -18,7 +18,30 @@ components (LVGL, sensor drivers) can be added through bindings.
 | `%IW0`, `%IW1` | GPIO 1, 2 (ADC1) | analog inputs in millivolts, 0–3100 |
 | `%QX0.0`–`%QX0.3` | GPIO 10–13 | outputs, low at start and whenever the program stops |
 
-Another board is another table in `src/board.rs`.
+## M5Stack StamPLC
+
+Build with `--features stamplc` (below). The StamPLC's terminals, buttons and sensors:
+
+| Address | Terminal | What |
+|---|---|---|
+| `%IX0.0`–`%IX0.7` | IN1–IN8 | isolated inputs (5–36 V DC): TRUE when powered |
+| `%IX1.0`–`%IX1.2` | buttons A, B, C | the front buttons: TRUE while pressed |
+| `%IW0` | | the supply voltage, in millivolts |
+| `%IW1` | | the board's temperature, in tenths of a degree Celsius |
+| `%QX0.0`–`%QX0.3` | relays 1–4 | relays: TRUE closes the contact; open at start and whenever the program stops |
+
+The screen shows the node's name, whether its program runs (and its name), any fault or forced
+pin, the connection to enbygg, the inputs and relays as lamps, and the supply and temperature.
+The status light is green while the program runs, red when it faulted and blue otherwise.
+
+The wiring comes from M5Stack's own libraries; the polarity of the inputs and the screen's
+orientation are still to be checked on a board. If an input reads backwards, `set
+invert_inputs 1`; if the screen is upside down, `set flip_display 1`; then `reboot`.
+
+A StamPLC build on another board stops at start ("the StamPLC's I/O chip … does not answer")
+and touches no pins but its own bus.
+
+Another board is another file like `src/board.rs` or `src/stamplc/`.
 
 ## Build and flash
 
@@ -27,9 +50,12 @@ and `source ~/export-esp.sh`. The first build downloads ESP-IDF (about 1 GB, int
 
 ```sh
 cd firmware/plc-node
-cargo build --release
+cargo build --release                      # generic ESP32-S3
+cargo build --release --features stamplc   # M5Stack StamPLC
 espflash flash --monitor target/xtensa-esp32s3-espidf/release/enbygg-plc-node
 ```
+
+On the StamPLC, flash and use the console through its USB-C port.
 
 ## Settings
 
@@ -45,8 +71,9 @@ set name Pump house
 reboot
 ```
 
-Also `mqtt_port` (1883), `mqtt_user`, `mqtt_pass`, `utc_offset` (minutes east of UTC; 60) and
-`eu_dst` (1: EU summer time, the default for offset 60). `erase program` forgets the program.
+Also `mqtt_port` (1883), `mqtt_user`, `mqtt_pass`, `utc_offset` (minutes east of UTC; 60),
+`eu_dst` (1: EU summer time, the default for offset 60), `invert_inputs` and `flip_display`.
+`erase program` forgets the program.
 
 For a test board or the emulator, the same settings can be given at build time instead:
 `ENBYGG_WIFI_SSID`, `ENBYGG_WIFI_PASS`, `ENBYGG_MQTT_HOST`, `ENBYGG_MQTT_PORT`,

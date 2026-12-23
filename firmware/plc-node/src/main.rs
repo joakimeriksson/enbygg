@@ -4,9 +4,14 @@
 //! tests run. This firmware only connects it to the chip: pins, flash (NVS), Wi-Fi, the clock,
 //! MQTT on its own thread, and a serial console for the settings.
 
+#[cfg(not(feature = "stamplc"))]
+mod board;
+#[cfg(feature = "stamplc")]
+#[path = "stamplc/mod.rs"]
 mod board;
 mod clock;
 mod net;
+mod screen;
 mod settings;
 
 use std::sync::Arc;
@@ -23,6 +28,7 @@ use esp_idf_svc::sntp::EspSntp;
 use esp_idf_svc::wifi::{AuthMethod, ClientConfiguration, Configuration, EspWifi};
 use serde_json::Value as Json;
 
+use screen::{BoardOptions, Screen};
 use settings::Settings;
 
 const FIRMWARE: &str = env!("CARGO_PKG_VERSION");
@@ -52,7 +58,18 @@ fn run() -> Result<(), String> {
     let mut nvs = EspNvs::new(partition.clone(), "enbygg", true).map_err(e)?;
 
     // The pins first, at their safe values, before anything that can take time.
-    let mut board = board::Board::new(peripherals.pins, peripherals.adc1)?;
+    let on = |key| settings::get(&nvs, key).is_some_and(|v| v == "1" || v == "true");
+    let options = BoardOptions {
+        invert_inputs: on("invert_inputs"),
+        flip_display: on("flip_display"),
+    };
+    let mut board = board::Board::new(
+        peripherals.pins,
+        peripherals.adc1,
+        peripherals.i2c0,
+        peripherals.spi2,
+        options,
+    )?;
 
     let mut wifi = EspWifi::new(peripherals.modem, sysloop, Some(partition)).map_err(e)?;
     let mac = wifi.sta_netif().get_mac().map_err(e)?;
@@ -155,6 +172,10 @@ fn run() -> Result<(), String> {
         board: &mut board,
         nvs: &mut nvs,
         down: down.as_ref(),
+        screen: Screen {
+            name: settings.name.clone(),
+            ..Screen::default()
+        },
     };
     io.apply(out);
     let mut last_analog = Instant::now();
@@ -166,9 +187,12 @@ fn run() -> Result<(), String> {
             if up {
                 if let Ok(ip) = wifi.sta_netif().get_ip_info() {
                     log::info!("Wi-Fi: connected, {}", ip.ip);
+                    io.screen.ip = Some(ip.ip.to_string());
                 }
             } else {
                 log::warn!("Wi-Fi: lost");
+                io.screen.ip = None;
+                io.screen.broker = false;
             }
             online.store(up, Ordering::Relaxed);
         }
@@ -180,9 +204,15 @@ fn run() -> Result<(), String> {
         // From the network.
         loop {
             let input = match up_rx.try_recv() {
-                Ok(net::Up::Connected) => Input::Connected,
+                Ok(net::Up::Connected) => {
+                    io.screen.broker = true;
+                    Input::Connected
+                }
                 Ok(net::Up::Message { topic, payload }) => Input::Message { topic, payload },
-                Ok(net::Up::Lost) => continue,
+                Ok(net::Up::Lost) => {
+                    io.screen.broker = false;
+                    continue;
+                }
                 Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
             };
             io.apply(node.handle(input, now(&mut wall, &settings)));
@@ -203,6 +233,9 @@ fn run() -> Result<(), String> {
             io.apply(node.handle(Input::Tick, c));
         }
 
+        // The screen, if the board has one.
+        io.board.show(&io.screen);
+
         // The console.
         if let Ok(line) = console.try_recv() {
             command(&line, io.nvs, &mut settings, &id);
@@ -217,6 +250,7 @@ struct Io<'a> {
     board: &'a mut board::Board,
     nvs: &'a mut EspNvs<NvsDefault>,
     down: Option<&'a Sender<net::Down>>,
+    screen: Screen,
 }
 
 impl Io<'_> {
@@ -250,11 +284,16 @@ impl Io<'_> {
                     topic,
                     payload,
                     retain,
-                } => self.send(net::Down::Publish {
-                    topic,
-                    payload,
-                    retain,
-                }),
+                } => {
+                    if topic.ends_with("/status") {
+                        self.screen.status(&payload);
+                    }
+                    self.send(net::Down::Publish {
+                        topic,
+                        payload,
+                        retain,
+                    })
+                }
                 Output::Subscribe(t) => self.send(net::Down::Subscribe(t)),
                 Output::Unsubscribe(t) => self.send(net::Down::Unsubscribe(t)),
             }

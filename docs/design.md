@@ -622,7 +622,8 @@ the network can write to.
 **Steps.** 1: direct addresses in the compiler, and the node logic with the simulated node
 (done). 2: the server side, with deploy and monitoring on the PLC page (done; see
 [plc-nodes.md](plc-nodes.md)). 3: the ESP32-S3 firmware, in esp32sim (done: deploys, pins,
-and a power cycle without network) and on a board. 4: the classic ESP32 and RS-485 (Modbus
+and a power cycle without network), with an M5Stack StamPLC profile (relays, buttons, screen;
+built, not yet run on a board) and on a board. 4: the classic ESP32 and RS-485 (Modbus
 master from the program).
 
 A program saved before its node has connected waits in enbygg and is sent when the node says

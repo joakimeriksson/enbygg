@@ -138,7 +138,8 @@ and watch the level rise and fall.
 ## Real hardware
 
 The firmware is in [`firmware/plc-node`](../firmware/plc-node/README.md): Rust on ESP-IDF, for
-the ESP32-S3 (the classic ESP32 and RS-485 boards come next). Flash it, then set it up over
+the ESP32-S3, either generic pins or the M5Stack StamPLC with its relays, buttons and screen
+(the classic ESP32 and RS-485 come next). Flash it, then set it up over
 its serial console:
 
 ```text
