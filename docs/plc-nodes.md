@@ -137,5 +137,17 @@ and watch the level rise and fall.
 
 ## Real hardware
 
-The ESP32 firmware (`firmware/plc-node`, Rust on ESP-IDF) is the next step: ESP32-S3 first,
-then the classic ESP32 and RS-485 boards.
+The firmware is in [`firmware/plc-node`](../firmware/plc-node/README.md): Rust on ESP-IDF, for
+the ESP32-S3 (the classic ESP32 and RS-485 boards come next). Flash it, then set it up over
+its serial console:
+
+```text
+set wifi_ssid Home
+set wifi_pass a-secret
+set mqtt_host 192.168.1.10
+set key …              (from `enbygg plc-key <id>`; `show` prints the id)
+set name Pump house
+reboot
+```
+
+It has been tested in the esp32sim emulator; a real board is next.

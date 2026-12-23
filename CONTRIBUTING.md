@@ -56,8 +56,9 @@ Where to put something:
   entity kind in the plugin SDK so plugins can use it.
 - **Something the rules languages can say:** `enbygg-rules-dsl` for `.rules`, `enbygg-rules` for
   Structured Text. Both compile to the same program, so engine features work for both.
-- **What a PLC node (ESP32) does:** `enbygg-plc-node`, which has no I/O; the firmware only
-  carries out its outputs. **How enbygg talks to nodes** (discovery, deploy, calls, monitoring):
+- **What a PLC node (ESP32) does:** `enbygg-plc-node`, which has no I/O; the firmware
+  (`firmware/plc-node`, outside the workspace, built with Espressif's toolchain) only carries out
+  its outputs. **How enbygg talks to nodes** (discovery, deploy, calls, monitoring):
   `enbygg-plc-nodes`.
 - **A Home Assistant API command** the frontend or apps need: `enbygg-ha-api`.
 - **enbygg's own pages** (Graphs, PLC, heat pump) and their `/api/enbygg/…` endpoints: for now

@@ -1,0 +1,9 @@
+# The compiler and the engine run on the main task: give it room.
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=32768
+CONFIG_ESP_SYSTEM_EVENT_TASK_STACK_SIZE=4096
+CONFIG_FREERTOS_HZ=1000
+# Watchdog on the main task: a program that hangs the node restarts it.
+CONFIG_ESP_TASK_WDT_EN=y
+CONFIG_ESP_TASK_WDT_TIMEOUT_S=10
+CONFIG_ESP_TASK_WDT_PANIC=y
+CONFIG_LOG_DEFAULT_LEVEL_INFO=y
