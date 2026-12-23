@@ -11,6 +11,9 @@ mod board;
 mod board;
 mod clock;
 mod net;
+// Only boards with an RS-485 port use it.
+#[cfg_attr(not(feature = "stamplc"), allow(dead_code))]
+mod rs485;
 mod screen;
 mod settings;
 
@@ -68,6 +71,7 @@ fn run() -> Result<(), String> {
         peripherals.adc1,
         peripherals.i2c0,
         peripherals.spi2,
+        peripherals.uart1,
         options,
     )?;
 
@@ -95,6 +99,7 @@ fn run() -> Result<(), String> {
         out_base: load_json(&nvs, "out_base")
             .and_then(|v| v.as_u64())
             .unwrap_or(0),
+        bus: load_json(&nvs, "bus"),
     };
     let config = NodeConfig {
         id: id.clone(),
@@ -103,6 +108,7 @@ fn run() -> Result<(), String> {
         firmware: FIRMWARE.into(),
         io: board.io(),
         key: settings.key.clone(),
+        bus: board.rs485.as_ref().map(|p| p.description.to_string()),
     };
     let start = Instant::now();
     let mut wall = WallClock { tod: 0, weekday: 1 };
@@ -227,6 +233,11 @@ fn run() -> Result<(), String> {
             io.apply(node.handle(Input::Pin { addr, value }, now(&mut wall, &settings)));
         }
 
+        // The RS-485 bus's answers.
+        if let Some(frame) = io.board.rs485.as_ref().and_then(rs485::Port::reply) {
+            io.apply(node.handle(Input::BusReply { frame }, now(&mut wall, &settings)));
+        }
+
         // Scans and the node's own timers.
         let c = now(&mut wall, &settings);
         if c.mono_us >= node.next_deadline() {
@@ -296,6 +307,24 @@ impl Io<'_> {
                 }
                 Output::Subscribe(t) => self.send(net::Down::Subscribe(t)),
                 Output::Unsubscribe(t) => self.send(net::Down::Unsubscribe(t)),
+                Output::BusOpen {
+                    baud,
+                    parity,
+                    stop_bits,
+                } => {
+                    if let Some(p) = &self.board.rs485 {
+                        p.open(baud, parity, stop_bits);
+                    }
+                }
+                Output::BusSend {
+                    frame,
+                    reply_len,
+                    timeout_ms,
+                } => {
+                    if let Some(p) = &self.board.rs485 {
+                        p.send(frame, reply_len, timeout_ms);
+                    }
+                }
             }
         }
     }

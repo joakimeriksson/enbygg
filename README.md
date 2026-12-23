@@ -344,7 +344,7 @@ room = "Pannrum"
 ```
 
 A **profile** says which registers a device has and what they mean
-(`plugins/modbus/profiles/*.toml`). The first one is for Systemair residential units with the
+(`crates/enbygg-modbus/profiles/*.toml`). The first one is for Systemair residential units with the
 older control board (VR, VTC, VTR, VSR; the "Modbus for Residential units" manual): fan level as a
 select (Off, Low, Normal, High, Auto), fan speeds, the five temperatures, heaters, defrosting,
 filter days and alarms. The plugin reads the model register first ("the device says it is a VTC

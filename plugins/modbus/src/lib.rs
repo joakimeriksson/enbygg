@@ -32,7 +32,7 @@
 //! requests). A failing read makes only its own entities unavailable, with one log line; three
 //! unanswered requests in a row reconnect. Writes go before the next read and are read back.
 
-pub mod profile;
+pub use enbygg_modbus::profile;
 
 use std::collections::{BTreeSet, VecDeque};
 
@@ -41,7 +41,7 @@ use enbygg_plugin::entity::{self, DeviceDesc, EntityDesc, StateClass};
 use enbygg_plugin::{Command, Ctx, Event, Manifest, Plugin, config_str};
 use serde_json::Value as Json;
 
-use profile::{Block, Profile, RegisterDef, Shape};
+use profile::{Block, Profile, Reading, RegisterDef, Resolved, Shape};
 
 const CONN: u32 = 1;
 const T_POLL: u32 = 1;
@@ -245,8 +245,7 @@ impl Modbus {
         self.device_name = config_str(config, "name").filter(|s| !s.trim().is_empty());
         self.room = config_str(config, "room").filter(|s| !s.trim().is_empty());
 
-        let mut registers = Vec::new();
-        let (mut max_block, mut max_gap) = (32, 4);
+        let mut extra = Vec::new();
         if let Some(name) = config_str(config, "profile") {
             let text = profile::builtin(&name).ok_or_else(|| {
                 format!(
@@ -255,47 +254,32 @@ impl Modbus {
                 )
             })?;
             let p = profile::parse(text).map_err(|e| format!("profile `{name}`: {e}"))?;
-            self.offset = p.offset;
-            max_block = p.max_block;
-            max_gap = p.max_gap;
-            registers = p.registers.clone();
             self.profile = Some(p);
         }
-        if let Some(extra) = config.get("register") {
-            let extra: Vec<RegisterDef> =
-                serde_json::from_value(extra.clone()).map_err(|e| format!("`register`: {e}"))?;
+        if let Some(list) = config.get("register") {
             // A register with a profile's key replaces the profile's; duplicates within the
             // config are left for `validate` to report.
-            let keys: std::collections::BTreeSet<String> =
-                extra.iter().map(|r| r.key.clone()).collect();
-            registers.retain(|p: &RegisterDef| !keys.contains(&p.key));
-            registers.extend(extra);
+            extra = serde_json::from_value(list.clone()).map_err(|e| format!("`register`: {e}"))?;
         }
-        if let Some(o) = config.get("offset") {
-            self.offset = o
-                .as_i64()
-                .and_then(|o| i32::try_from(o).ok())
-                .filter(|o| (-1_000..=1_000).contains(o))
-                .ok_or(format!("`offset` must be a small whole number, not {o}"))?;
-        }
-        if registers.is_empty() {
+        let offset = match config.get("offset") {
+            Some(o) => Some(
+                o.as_i64()
+                    .and_then(|o| i32::try_from(o).ok())
+                    .filter(|o| (-1_000..=1_000).contains(o))
+                    .ok_or(format!("`offset` must be a small whole number, not {o}"))?,
+            ),
+            None => None,
+        };
+        if self.profile.is_none() && extra.is_empty() {
             return Err(format!(
                 "nothing to read: set `profile` (one of: {}) or list `[[plugin.register]]`s",
                 profile::builtin_names()
             ));
         }
-        profile::validate(&registers, self.offset)?;
-        if !self.allow_persistent
-            && let Some(r) = registers.iter().find(|r| r.writable && r.persistent)
-        {
-            return Err(format!(
-                "`{}` is writable, but the device saves every write to its EEPROM, which wears \
-                 out; set `allow_persistent_writes = true` to allow it, or drop `writable`",
-                r.key
-            ));
-        }
-        self.blocks = profile::plan(&registers, self.offset, max_block, max_gap);
-        self.registers = registers;
+        let resolved = Resolved::new(self.profile.as_ref(), extra, offset, self.allow_persistent)?;
+        self.offset = resolved.offset;
+        self.blocks = resolved.plan();
+        self.registers = resolved.registers;
         Ok(())
     }
 
@@ -536,54 +520,33 @@ impl Modbus {
         let Some(b) = self.blocks.get(i).cloned() else {
             return;
         };
-        for m in b.members {
+        for &m in &b.members {
             let Some(def) = self.registers.get(m) else {
                 continue;
             };
-            let Some(at) = self
-                .address(def.register)
-                .and_then(|a| a.checked_sub(b.address).map(usize::from))
-            else {
+            let Some(address) = self.address(def.register) else {
                 continue;
             };
-            match r {
-                Response::Bits(bits) => {
-                    if let Some(on) = bits.get(at) {
-                        ctx.set_on(&def.key, Some(on != def.invert));
-                    }
-                }
-                Response::Registers(words) => {
-                    let w: Vec<u16> = (at..at + usize::from(def.ty.words()))
-                        .filter_map(|j| words.get(j))
-                        .collect();
-                    if let Some(bit) = def.bit {
-                        if let Some(v) = w.first() {
-                            ctx.set_on(&def.key, Some(((v >> bit) & 1 == 1) != def.invert));
+            match profile::reading(def, address, &b, r) {
+                Some(Reading::On(on)) => ctx.set_on(&def.key, Some(on)),
+                Some(Reading::Number(v)) => ctx.set_number(&def.key, Some(v)),
+                Some(Reading::Raw(raw)) => {
+                    let key = raw.to_string();
+                    let text = match def.values.get(&key) {
+                        Some(t) => t.clone(),
+                        None => {
+                            if self.odd_values.insert(m) {
+                                ctx.warn(format!(
+                                    "{} is {key}, which the profile doesn't name",
+                                    def.key
+                                ));
+                            }
+                            key
                         }
-                        continue;
-                    }
-                    let Some(raw) = def.raw(&w) else { continue };
-                    match def.shape() {
-                        Shape::Text | Shape::Select => {
-                            let key = (raw as i64).to_string();
-                            let text = match def.values.get(&key) {
-                                Some(t) => t.clone(),
-                                None => {
-                                    if self.odd_values.insert(m) {
-                                        ctx.warn(format!(
-                                            "{} is {key}, which the profile doesn't name",
-                                            def.key
-                                        ));
-                                    }
-                                    key
-                                }
-                            };
-                            ctx.set_text(&def.key, Some(text));
-                        }
-                        _ => ctx.set_number(&def.key, Some(def.scaled(raw))),
-                    }
+                    };
+                    ctx.set_text(&def.key, Some(text));
                 }
-                Response::Written => {}
+                None => {}
             }
         }
     }

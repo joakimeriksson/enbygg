@@ -16,6 +16,7 @@ use esp_idf_svc::hal::adc::{ADC1, ADCU1};
 use esp_idf_svc::hal::gpio::{Input, Output, PinDriver, Pins, Pull};
 use esp_idf_svc::hal::i2c::I2C0;
 use esp_idf_svc::hal::spi::SPI2;
+use esp_idf_svc::hal::uart::UART1;
 
 use crate::screen::{BoardOptions, Screen};
 
@@ -51,6 +52,8 @@ pub struct Board {
     analog: Vec<AnalogIn>,
     outputs: Vec<DigitalOut>,
     invert: bool,
+    /// No RS-485 port on the plain board.
+    pub rs485: Option<crate::rs485::Port>,
 }
 
 impl Board {
@@ -59,6 +62,7 @@ impl Board {
         adc1: ADC1<'static>,
         _i2c0: I2C0<'static>,
         _spi2: SPI2<'static>,
+        _uart1: UART1<'static>,
         options: BoardOptions,
     ) -> Result<Self, String> {
         let e = |e: esp_idf_svc::sys::EspError| e.to_string();
@@ -116,6 +120,7 @@ impl Board {
             analog,
             outputs,
             invert: options.invert_inputs,
+            rs485: None,
         };
         board.read_analog();
         Ok(board)

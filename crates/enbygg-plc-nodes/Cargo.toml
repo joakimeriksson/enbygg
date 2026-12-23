@@ -8,6 +8,7 @@ rust-version.workspace = true
 
 [dependencies]
 enbygg-core.workspace = true
+enbygg-modbus = { workspace = true, features = ["toml"] }
 enbygg-mqtt.workspace = true
 enbygg-plc-node.workspace = true
 enbygg-rules.workspace = true

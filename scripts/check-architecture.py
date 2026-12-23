@@ -36,8 +36,10 @@ ALLOWED = {
     "enbygg-plugin-host": {"enbygg-core", "enbygg-plugin"},
     "enbygg-mqtt-broker": {"enbygg-mqtt"},
     "enbygg-demo": {"enbygg-core"},
-    "enbygg-plc-node": {"enbygg-rules"},
-    "enbygg-plc-nodes": {"enbygg-core", "enbygg-rules", "enbygg-mqtt", "enbygg-plc-node"},
+    "enbygg-plc-node": {"enbygg-rules", "enbygg-modbus"},
+    "enbygg-plc-nodes": {
+        "enbygg-core", "enbygg-rules", "enbygg-mqtt", "enbygg-modbus", "enbygg-plc-node",
+    },
     # The binary wires everything together; nothing may depend on it.
     "enbygg": None,
 }

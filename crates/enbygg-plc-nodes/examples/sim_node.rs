@@ -51,6 +51,7 @@ async fn main() {
             IoPoint::new("%QX0.1", "lamp", "simulated"),
         ],
         key,
+        bus: None,
     };
     let (fx_tx, mut fx) = mpsc::unbounded_channel();
     let broker = BrokerConfig {

@@ -18,6 +18,9 @@ pub enum Effect {
     Log(bool, String),
 }
 
+/// A simulated RS-485 bus: the answer to a frame, empty for silence.
+pub type SimBus = Box<dyn FnMut(&[u8]) -> Vec<u8> + Send>;
+
 /// Start `config` on `broker`. Pin readings go in on the returned sender; what the node does to
 /// its pins, flash and log comes out on `effects`. The first readings are `inputs`.
 pub fn spawn(
@@ -27,6 +30,19 @@ pub fn spawn(
     inputs: Vec<(String, f64)>,
     effects: mpsc::UnboundedSender<Effect>,
 ) -> mpsc::UnboundedSender<(String, f64)> {
+    spawn_with_bus(broker, config, stored, inputs, effects, None)
+}
+
+/// [`spawn`], with devices on the node's RS-485 bus answered by `bus`. Without one, nothing
+/// answers.
+pub fn spawn_with_bus(
+    broker: BrokerConfig,
+    config: NodeConfig,
+    stored: Stored,
+    inputs: Vec<(String, f64)>,
+    effects: mpsc::UnboundedSender<Effect>,
+    mut bus: Option<SimBus>,
+) -> mpsc::UnboundedSender<(String, f64)> {
     let (pin_tx, mut pin_rx) = mpsc::unbounded_channel::<(String, f64)>();
     let (in_tx, mut in_rx) = mpsc::unbounded_channel();
     let (out_tx, out_rx) = mpsc::unbounded_channel();
@@ -34,6 +50,7 @@ pub fn spawn(
     let filters = vec![
         protocol::topic(&id, "program"),
         protocol::topic(&id, "cmd"),
+        protocol::topic(&id, "bus"),
         format!("{}/#", protocol::STATE_PREFIX),
     ];
     let started = tokio::time::Instant::now();
@@ -48,7 +65,9 @@ pub fn spawn(
     let (mut node, out) = Node::new(config, stored, &first, clock());
     tokio::spawn(client::run(broker, filters, in_tx, out_rx));
     tokio::spawn(async move {
-        let carry = |out: Vec<Output>| {
+        // Carries out what the node asked for; returns the bus's answers to hand back.
+        let mut carry = |out: Vec<Output>| -> Vec<Vec<u8>> {
+            let mut replies = Vec::new();
             for o in out {
                 match o {
                     Output::Publish {
@@ -67,12 +86,20 @@ pub fn spawn(
                     Output::Log { warn, text } => {
                         let _ = effects.send(Effect::Log(warn, text));
                     }
-                    Output::Subscribe(_) | Output::Unsubscribe(_) => {}
+                    Output::Subscribe(_) | Output::Unsubscribe(_) | Output::BusOpen { .. } => {}
+                    Output::BusSend { frame, .. } => {
+                        replies.push(bus.as_mut().map(|b| b(&frame)).unwrap_or_default());
+                    }
                 }
             }
+            replies
         };
-        carry(out);
+        let mut replies = carry(out);
         loop {
+            while let Some(frame) = replies.pop() {
+                let more = carry(node.handle(Input::BusReply { frame }, clock()));
+                replies.extend(more);
+            }
             let wait = (node.next_deadline() - clock().mono_us).clamp(0, 60_000_000) as u64;
             let input = tokio::select! {
                 m = in_rx.recv() => match m {
@@ -87,7 +114,7 @@ pub fn spawn(
                 },
                 _ = tokio::time::sleep(Duration::from_micros(wait)) => Input::Tick,
             };
-            carry(node.handle(input, clock()));
+            replies = carry(node.handle(input, clock()));
         }
     });
     pin_tx

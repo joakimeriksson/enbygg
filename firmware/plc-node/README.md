@@ -30,6 +30,11 @@ Build with `--features stamplc` (below). The StamPLC's terminals, buttons and se
 | `%IW1` | | the board's temperature, in tenths of a degree Celsius |
 | `%QX0.0`–`%QX0.3` | relays 1–4 | relays: TRUE closes the contact; open at start and whenever the program stops |
 
+The PWR-485 connector is an RS-485 port (UART 1 in RS-485 half-duplex mode: TX GPIO 0, RX GPIO
+39, driver enable GPIO 46, SIT3088 transceiver). enbygg uses it to poll Modbus devices through
+the node: see [PLC nodes](../../docs/plc-nodes.md#modbus-devices-on-the-nodes-rs-485-port) for
+the setup and the connector's wiring.
+
 The screen shows the node's name, whether its program runs (and its name), any fault or forced
 pin, the connection to enbygg, the inputs and relays as lamps, and the supply and temperature.
 The status light is green while the program runs, red when it faulted and blue otherwise.

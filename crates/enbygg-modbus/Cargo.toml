@@ -7,6 +7,17 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+serde = { workspace = true, optional = true }
+toml = { workspace = true, optional = true }
+
+[features]
+# Device profiles (registers, decoding, read planning). Needs `std`; the core stays `no_std`.
+profile = ["dep:serde"]
+# Reading profiles from TOML files, and the built-in profiles.
+toml = ["profile", "dep:toml"]
+
+[dev-dependencies]
+serde_json.workspace = true
 
 [lints]
 workspace = true

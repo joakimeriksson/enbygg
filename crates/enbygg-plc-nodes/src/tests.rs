@@ -105,6 +105,7 @@ async fn deploy_run_stop_and_calls_over_a_real_broker() {
         PlcNodesConfig {
             broker: cfg("enbygg"),
             storage: storage.clone(),
+            modbus: vec![],
         },
     )
     .unwrap();
@@ -122,6 +123,7 @@ async fn deploy_run_stop_and_calls_over_a_real_broker() {
             IoPoint::new("%QX0.0", "pump", "GPIO 12"),
         ],
         key: Some(key.to_vec()),
+        bus: None,
     };
     let pins = drive::spawn(
         cfg(ID),
@@ -321,6 +323,7 @@ async fn deploy_run_stop_and_calls_over_a_real_broker() {
             IoPoint::new("%QX0.0", "pump", "GPIO 5"),
         ],
         key: Some(node_key(&master_key(&storage).unwrap(), garage).to_vec()),
+        bus: None,
     };
     let _pins = drive::spawn(
         cfg(garage),
@@ -362,4 +365,147 @@ fn the_master_key_is_kept_private() {
             0o600
         );
     }
+}
+
+/// A Systemair VTC 700 on the node's RS-485 bus: holding registers by protocol address.
+fn vtc700() -> (
+    drive::SimBus,
+    Arc<Mutex<std::collections::BTreeMap<u16, u16>>>,
+) {
+    use enbygg_modbus::{ServerRequest, pdu, rtu};
+    let regs = Arc::new(Mutex::new(std::collections::BTreeMap::from([
+        (100u16, 2u16),         // 101 fan level: Normal
+        (213, 185),             // 214 supply air 18.5 °C
+        (217, (-35i16) as u16), // 218 outdoor -3.5 °C
+        (500, 5),               // 501 model: VTC 700
+    ])));
+    let r = regs.clone();
+    let bus: drive::SimBus = Box::new(move |frame: &[u8]| {
+        let Ok((unit, body)) = rtu::parse(frame) else {
+            return Vec::new();
+        };
+        if unit != 1 {
+            return Vec::new();
+        }
+        let f = pdu::request_function(body);
+        let mut out = [0u8; 256];
+        let n = match pdu::parse_request(body) {
+            Ok(ServerRequest::Read { address, count, .. }) => {
+                let g = r.lock();
+                pdu::encode_registers(
+                    f,
+                    (address..address + count).map(|a| *g.get(&a).unwrap_or(&0)),
+                    &mut out,
+                )
+            }
+            Ok(ServerRequest::WriteRegister { address, value }) => {
+                r.lock().insert(address, value);
+                pdu::encode_write_ack(f, address, value, &mut out)
+            }
+            _ => pdu::encode_exception(f, enbygg_modbus::Exception(1), &mut out),
+        }
+        .unwrap();
+        let mut reply = [0u8; 260];
+        let len = rtu::encode(unit, &out[..n], &mut reply).unwrap();
+        reply[..len].to_vec()
+    });
+    (bus, regs)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_ventilation_unit_on_a_nodes_rs485_bus_becomes_entities() {
+    let broker = enbygg_mqtt_broker::Broker::start(enbygg_mqtt_broker::Config {
+        listen: "127.0.0.1:0".parse().unwrap(),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let port = broker.local_addr().port();
+    let dir = tempfile::tempdir().unwrap();
+    let storage = dir.path().join("enbygg.plc_nodes");
+    let hass = Hass::new(CoreConfig::default());
+    let cfg = |id: &str| BrokerConfig {
+        host: "127.0.0.1".into(),
+        port,
+        username: None,
+        password: None,
+        client_id: id.into(),
+    };
+    let devices = crate::modbus::devices(&[json!({
+        "node": "StamPLC",
+        "name": "Ventilation",
+        "profile": "systemair-residential",
+        "poll": 1,
+    })])
+    .unwrap();
+    crate::start(
+        &hass,
+        PlcNodesConfig {
+            broker: cfg("enbygg"),
+            storage: storage.clone(),
+            modbus: devices,
+        },
+    )
+    .unwrap();
+    // The entities exist before the node has said anything.
+    assert_eq!(
+        state(&hass, "sensor.ventilation_supply_air_temperature").as_deref(),
+        Some("unavailable")
+    );
+
+    let (bus, regs) = vtc700();
+    let (fx_tx, mut fx_rx) = mpsc::unbounded_channel();
+    tokio::spawn(async move { while fx_rx.recv().await.is_some() {} });
+    let node = NodeConfig {
+        id: ID.into(),
+        name: "StamPLC".into(),
+        board: "m5stack-stamplc".into(),
+        firmware: "test".into(),
+        io: vec![],
+        key: Some(node_key(&master_key(&storage).unwrap(), ID).to_vec()),
+        bus: Some("PWR-485".into()),
+    };
+    let _pins = drive::spawn_with_bus(cfg(ID), node, Stored::default(), vec![], fx_tx, Some(bus));
+
+    until("the supply air temperature", || {
+        state(&hass, "sensor.ventilation_supply_air_temperature").filter(|s| s == "18.5")
+    })
+    .await;
+    assert_eq!(
+        state(&hass, "sensor.ventilation_outdoor_air_temperature").as_deref(),
+        Some("-3.5")
+    );
+    assert_eq!(
+        state(&hass, "select.ventilation_fan_level").as_deref(),
+        Some("Normal")
+    );
+    let a = hass
+        .states()
+        .get("sensor.ventilation_supply_air_temperature")
+        .unwrap();
+    assert_eq!(a.attributes.get("unit_of_measurement"), Some(&json!("°C")));
+
+    // Choosing a fan level writes register 101 on the unit, through the node.
+    call(
+        &hass,
+        "select",
+        "select_option",
+        json!({"entity_id": "select.ventilation_fan_level", "option": "High"}),
+    )
+    .await
+    .unwrap();
+    until("the fan level written", || {
+        (regs.lock().get(&100) == Some(&3)).then_some(())
+    })
+    .await;
+    until("the fan level read back", || {
+        state(&hass, "select.ventilation_fan_level").filter(|s| s == "High")
+    })
+    .await;
+    // A value the unit changes shows up at the next poll.
+    regs.lock().insert(213, 201);
+    until("the new temperature", || {
+        state(&hass, "sensor.ventilation_supply_air_temperature").filter(|s| s == "20.1")
+    })
+    .await;
 }

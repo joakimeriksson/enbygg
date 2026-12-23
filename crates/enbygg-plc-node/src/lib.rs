@@ -13,9 +13,12 @@
 //! - it only accepts programs and commands signed with its key, and only sends calls for
 //!   entities its program declared.
 
+pub mod bus;
 pub mod protocol;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_bus;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
@@ -24,6 +27,7 @@ use enbygg_rules::value::Value;
 use enbygg_rules::{EntityValue, Options, Status, WallClock, compile_st};
 use serde_json::{Map, Value as Json, json};
 
+use bus::{Bus, BusConfig, Parity};
 use protocol::{Refused, open, seal, sha256_hex, state_topic, topic};
 
 /// How long a watch lasts unless renewed.
@@ -92,6 +96,9 @@ pub struct NodeConfig {
     /// The key programs and commands must be signed with. Without one the node accepts unsigned
     /// messages and says so in its status: for development only.
     pub key: Option<Vec<u8>>,
+    /// The node's RS-485 port, for people ("PWR-485, GPIO 0/39/46"), if it has one: then
+    /// enbygg may send it Modbus devices to poll ([`bus`]).
+    pub bus: Option<String>,
 }
 
 /// What the node saved earlier (see [`Output::Save`]).
@@ -105,6 +112,8 @@ pub struct Stored {
     pub counter: u64,
     /// Where the node's own counter (for its calls) may start after a reboot.
     pub out_base: u64,
+    /// The `bus` message last accepted.
+    pub bus: Option<Json>,
 }
 
 /// How far the node's own counter may run before the next value is saved: the counter must
@@ -132,6 +141,9 @@ pub enum Input {
     Pin { addr: String, value: f64 },
     /// The deadline from [`Node::next_deadline`] passed.
     Tick,
+    /// What came back on the bus after a [`Output::BusSend`]: empty if nothing came before its
+    /// timeout.
+    BusReply { frame: Vec<u8> },
 }
 
 /// Something for the firmware to do.
@@ -157,6 +169,20 @@ pub enum Output {
     Log {
         warn: bool,
         text: String,
+    },
+    /// Open (or reopen) the RS-485 port with these settings, 8 data bits.
+    BusOpen {
+        baud: u32,
+        parity: Parity,
+        stop_bits: u8,
+    },
+    /// Send `frame` on the bus, then read the answer: `reply_len` bytes for a normal reply, 5 for
+    /// an exception (when the second byte has its top bit set), or what came by `timeout_ms`.
+    /// Hand it back as [`Input::BusReply`] before sending anything else on the bus.
+    BusSend {
+        frame: Vec<u8>,
+        reply_len: usize,
+        timeout_ms: u32,
     },
 }
 
@@ -193,6 +219,9 @@ pub struct Node {
     next_status: i64,
     saved_retain: HashMap<String, Value>,
     started_us: i64,
+    bus: Option<Bus>,
+    /// Why the last `bus` message was refused, for status.
+    bus_error: Option<String>,
     out: Vec<Output>,
 }
 
@@ -230,6 +259,8 @@ impl Node {
             next_status: clock.mono_us + STATUS_US,
             saved_retain: HashMap::new(),
             started_us: clock.mono_us,
+            bus: None,
+            bus_error: None,
             out: Vec::new(),
             config,
         };
@@ -245,6 +276,12 @@ impl Node {
             .unwrap_or_default();
         node.saved_retain = retained.clone();
         node.engine.set_retained(retained);
+        if let Some(b) = stored.bus
+            && let Err(e) = node.install_bus(&b, clock)
+        {
+            node.log(true, format!("the saved bus settings do not work: {e}"));
+            node.bus_error = Some(e);
+        }
         if let Some(p) = stored.program
             && let Err(e) = node.install(&p, clock, false)
         {
@@ -273,6 +310,9 @@ impl Node {
         if self.watch_until > 0 {
             t = t.min(self.next_monitor);
         }
+        if let Some(d) = self.bus.as_ref().and_then(Bus::next_deadline) {
+            t = t.min(d);
+        }
         t
     }
 
@@ -288,6 +328,18 @@ impl Node {
                 }
             }
             Input::Tick => {}
+            Input::BusReply { frame } => {
+                if let Some(bus) = self.bus.as_mut() {
+                    let mut step = bus::Step::default();
+                    bus.reply(&frame, clock.mono_us, &mut step);
+                    self.bus_step(step);
+                }
+            }
+        }
+        if let Some(bus) = self.bus.as_mut() {
+            let mut step = bus::Step::default();
+            bus.pump(clock.mono_us, &mut step);
+            self.bus_step(step);
         }
         self.scan(clock);
         self.periodic(clock);
@@ -303,6 +355,7 @@ impl Node {
             "firmware": self.config.firmware,
             "engine": env!("CARGO_PKG_VERSION"),
             "secured": self.config.key.is_some(),
+            "bus": self.config.bus,
             "io": self.config.io.iter().map(|p| json!({
                 "addr": p.addr, "name": p.name, "pin": p.pin,
                 "output": p.is_output(), "safe": p.safe,
@@ -311,7 +364,13 @@ impl Node {
         self.publish(&topic(&id, "hello"), hello.to_string().into_bytes(), true);
         self.out.push(Output::Subscribe(topic(&id, "program")));
         self.out.push(Output::Subscribe(topic(&id, "cmd")));
-        let reads: Vec<String> = self.program.iter().flat_map(|p| p.reads.clone()).collect();
+        if self.config.bus.is_some() {
+            self.out.push(Output::Subscribe(topic(&id, "bus")));
+        }
+        if let Some(values) = self.bus.as_ref().map(Bus::values) {
+            self.publish(&topic(&id, "values"), values.to_string().into_bytes(), true);
+        }
+        let reads: Vec<String> = self.remote_reads();
         for e in reads {
             self.out.push(Output::Subscribe(state_topic(&e)));
         }
@@ -328,6 +387,7 @@ impl Node {
                 .program
                 .as_ref()
                 .is_some_and(|p| p.reads.iter().any(|e| e == entity))
+                && !self.bus.as_ref().is_some_and(|b| b.has_entity(entity))
             {
                 let value = serde_json::from_slice::<Json>(payload).ok().and_then(|s| {
                     Some(EntityValue {
@@ -342,7 +402,8 @@ impl Node {
             return;
         }
         let program = t == topic(&id, "program");
-        if !program && t != topic(&id, "cmd") {
+        let bus = t == topic(&id, "bus");
+        if !program && !bus && t != topic(&id, "cmd") {
             return;
         }
         if payload.is_empty() {
@@ -359,6 +420,7 @@ impl Node {
             }
             // A node that kept its program sees the retained message again at every reconnect.
             Err(Refused::Replayed) if program && self.is_current(payload) => return,
+            Err(Refused::Replayed) if bus && self.is_current_bus(payload) => return,
             Err(e) => {
                 self.log(true, format!("refused a message on {t}: {e}"));
                 if program {
@@ -367,7 +429,22 @@ impl Node {
                 return;
             }
         };
-        if program {
+        if bus {
+            match self.install_bus(&msg, clock) {
+                Ok(()) => {
+                    self.bus_error = None;
+                    self.out.push(Output::Save {
+                        key: "bus",
+                        data: msg,
+                    });
+                }
+                Err(e) => {
+                    self.log(true, format!("refused the bus settings: {e}"));
+                    self.bus_error = Some(e);
+                }
+            }
+            self.publish_status();
+        } else if program {
             let hash = msg["hash"].as_str().map(str::to_string);
             match self.install(&msg, clock, true) {
                 Ok(()) => {
@@ -398,6 +475,127 @@ impl Node {
             .and_then(|m| serde_json::from_str::<Json>(m).ok())
             .and_then(|m| m["hash"].as_str().map(str::to_string));
         hash.is_some() && hash.as_deref() == self.program.as_ref().map(|p| p.hash.as_str())
+    }
+
+    /// Whether a retained `bus` message is the one in use.
+    fn is_current_bus(&self, payload: &[u8]) -> bool {
+        let Ok(env) = serde_json::from_slice::<Json>(payload) else {
+            return false;
+        };
+        let hash = env["m"]
+            .as_str()
+            .and_then(|m| serde_json::from_str::<Json>(m).ok())
+            .and_then(|m| m["hash"].as_str().map(str::to_string));
+        hash.is_some() && hash.as_deref() == self.bus.as_ref().map(|b| b.config.hash.as_str())
+    }
+
+    /// Start polling the devices of a `bus` message. One without devices stops the bus.
+    fn install_bus(&mut self, msg: &Json, clock: Clock) -> Result<(), String> {
+        if self.config.bus.is_none() {
+            return Err("this node has no RS-485 port".into());
+        }
+        let config: BusConfig = serde_json::from_value(msg.clone()).map_err(|e| e.to_string())?;
+        let old_entities: Vec<String> = self
+            .bus
+            .as_ref()
+            .map(|b| b.entity_states().into_iter().map(|(e, _)| e).collect())
+            .unwrap_or_default();
+        if config.devices.is_empty() {
+            self.bus = None;
+            self.log(false, "the bus is off: no devices".into());
+        } else {
+            let bus = Bus::new(config.clone(), clock.mono_us)?;
+            self.out.push(Output::BusOpen {
+                baud: config.baud,
+                parity: config.parity,
+                stop_bits: config.stop_bits,
+            });
+            let names: Vec<String> = config
+                .devices
+                .iter()
+                .map(|d| format!("{} (unit {})", d.key, d.unit))
+                .collect();
+            self.log(
+                false,
+                format!("polling {} at {} baud", names.join(", "), config.baud),
+            );
+            self.bus = Some(bus);
+        }
+        // Entities that moved between the bus and the server: subscribe or not, feed locally.
+        let reads = self
+            .program
+            .as_ref()
+            .map(|p| p.reads.clone())
+            .unwrap_or_default();
+        for e in &reads {
+            let local = self.bus.as_ref().is_some_and(|b| b.has_entity(e));
+            let was = old_entities.contains(e);
+            if local && !was {
+                self.out.push(Output::Unsubscribe(state_topic(e)));
+            } else if !local && was {
+                self.out.push(Output::Subscribe(state_topic(e)));
+            }
+        }
+        self.feed_bus_entities();
+        Ok(())
+    }
+
+    /// The entities the program reads that come from the server, not from the bus.
+    fn remote_reads(&self) -> Vec<String> {
+        self.program
+            .iter()
+            .flat_map(|p| p.reads.clone())
+            .filter(|e| !self.bus.as_ref().is_some_and(|b| b.has_entity(e)))
+            .collect()
+    }
+
+    /// Give the program the bus's current values.
+    fn feed_bus_entities(&mut self) {
+        let states = self
+            .bus
+            .as_ref()
+            .map(Bus::entity_states)
+            .unwrap_or_default();
+        self.feed_entities(states);
+    }
+
+    fn feed_entities(&mut self, states: Vec<(String, Option<String>)>) {
+        for (e, state) in states {
+            if self.program.as_ref().is_some_and(|p| p.reads.contains(&e)) {
+                self.engine.set_entity(
+                    &e,
+                    state.map(|state| EntityValue {
+                        state,
+                        ..Default::default()
+                    }),
+                );
+            }
+        }
+    }
+
+    /// Carry out what the bus asked for.
+    fn bus_step(&mut self, step: bus::Step) {
+        for (warn, text) in step.logs {
+            self.log(warn, format!("bus: {text}"));
+        }
+        if let Some((frame, reply_len)) = step.send {
+            let timeout_ms = self.bus.as_ref().map_or(500, |b| b.config.timeout_ms);
+            self.out.push(Output::BusSend {
+                frame,
+                reply_len,
+                timeout_ms,
+            });
+        }
+        self.feed_entities(step.entities);
+        // Values go out when a round of reads is done, not after every read.
+        let idle = self
+            .bus
+            .as_ref()
+            .is_some_and(|b| b.next_deadline().is_some());
+        if idle && let Some(values) = self.bus.as_mut().and_then(Bus::take_values) {
+            let t = topic(&self.config.id, "values");
+            self.publish(&t, values.to_string().into_bytes(), true);
+        }
     }
 
     /// Compile and start a program message: `{name, source, hash}`.
@@ -449,12 +647,15 @@ impl Node {
             .into_iter()
             .filter(|e| !e.starts_with("io."))
             .collect();
-        for e in old_reads.iter().filter(|e| !reads.contains(e)) {
-            self.out.push(Output::Unsubscribe(state_topic(e)));
+        let local = |e: &String| self.bus.as_ref().is_some_and(|b| b.has_entity(e));
+        let mut subs = Vec::new();
+        for e in old_reads.iter().filter(|e| !reads.contains(e) && !local(e)) {
+            subs.push(Output::Unsubscribe(state_topic(e)));
         }
-        for e in reads.iter().filter(|e| !old_reads.contains(e)) {
-            self.out.push(Output::Subscribe(state_topic(e)));
+        for e in reads.iter().filter(|e| !old_reads.contains(e) && !local(e)) {
+            subs.push(Output::Subscribe(state_topic(e)));
         }
+        self.out.extend(subs);
         // The engine learns the inputs' current readings again.
         let points: Vec<(String, f64)> = self
             .io
@@ -477,6 +678,7 @@ impl Node {
         });
         self.error = None;
         self.running = true;
+        self.feed_bus_entities();
         self.log(false, format!("running {}", self.describe_program()));
         Ok(())
     }
@@ -567,6 +769,26 @@ impl Node {
                     self.log(false, format!("{addr} released"));
                 }
             }
+            "bus_write" => {
+                let (device, key) = (
+                    msg["device"].as_str().unwrap_or_default(),
+                    msg["key"].as_str().unwrap_or_default(),
+                );
+                let mut step = bus::Step::default();
+                let result = match self.bus.as_mut() {
+                    Some(bus) => bus.write(device, key, &msg["value"], clock.mono_us, &mut step),
+                    None => Err("this node polls no bus".into()),
+                };
+                self.bus_step(step);
+                match result {
+                    Ok(()) => self.log(
+                        false,
+                        format!("bus: writing {device} {key} = {}", msg["value"]),
+                    ),
+                    Err(e) => self.log(true, format!("bus: {e}")),
+                }
+                return;
+            }
             other => self.log(true, format!("unknown command `{other}`")),
         }
         self.publish_status();
@@ -609,6 +831,17 @@ impl Node {
                 // A program that reads its own output sees what it wrote.
                 self.engine
                     .set_entity(&entity, Some(io_value(&point, value)));
+            } else if let Some(bus) = self.bus.as_mut()
+                && bus.has_entity(&entity)
+            {
+                let mut step = bus::Step::default();
+                let data = r.data.clone();
+                if let Some(Err(e)) =
+                    bus.command(&entity, &r.service, &data, clock.mono_us, &mut step)
+                {
+                    self.log(true, format!("bus: {entity}: {e}"));
+                }
+                self.bus_step(step);
             } else if self
                 .program
                 .as_ref()
@@ -697,6 +930,12 @@ impl Node {
             "forced": self.forced.keys().collect::<Vec<_>>(),
             "secured": self.config.key.is_some(),
         });
+        if self.config.bus.is_some() {
+            status["bus"] = json!({
+                "hash": self.bus.as_ref().map(|b| b.config.hash.clone()),
+                "error": self.bus_error,
+            });
+        }
         if let Some(up) = uptime_s {
             status["uptime_s"] = json!(up);
         }

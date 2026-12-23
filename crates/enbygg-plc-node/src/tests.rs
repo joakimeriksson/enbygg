@@ -48,6 +48,7 @@ fn config(key: Option<&[u8]>) -> NodeConfig {
             IoPoint::new("%QX0.1", "valve", "GPIO 13").safe(1.0),
         ],
         key: key.map(<[u8]>::to_vec),
+        bus: Some("RS-485 on GPIO 0/39/46".into()),
     }
 }
 
@@ -384,6 +385,7 @@ fn boots_its_saved_program_without_the_server() {
         retained: None,
         counter: 1,
         out_base: 0,
+        bus: None,
     };
     let mut t = T::offline(
         config(Some(KEY)),
@@ -423,6 +425,7 @@ fn retain_values_are_saved_and_restored() {
         retained: saved(&t.out, "retained").cloned(),
         counter: 10,
         out_base: 0,
+        bus: None,
     };
     // After a power cycle the count goes on from 3.
     let mut t = T::offline(

@@ -78,6 +78,9 @@ struct PlcNodesSection {
     username: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     password: Option<String>,
+    /// `[[plc_nodes.modbus]]`: Modbus devices on the nodes' RS-485 buses.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    modbus: Vec<serde_json::Value>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -614,6 +617,7 @@ fn start_plc_nodes(
         enbygg_plc_nodes::PlcNodesConfig {
             broker,
             storage: config_dir.join(".storage").join("enbygg.plc_nodes"),
+            modbus: enbygg_plc_nodes::modbus::devices(&s.modbus)?,
         },
     )
 }

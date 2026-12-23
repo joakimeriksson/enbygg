@@ -13,9 +13,15 @@
 //! Addresses are the protocol's 0-based addresses. Many manuals number registers from 1
 //! ("register 40001", "register 101"); converting is the caller's job, because manuals disagree.
 
-#![no_std]
+//!
+//! With the `profile` feature (which needs `std`) it also has [`profile`]: device profiles, the
+//! same for the Modbus plugin and for PLC nodes that poll an RS-485 bus themselves.
+
+#![cfg_attr(not(feature = "profile"), no_std)]
 
 pub mod pdu;
+#[cfg(feature = "profile")]
+pub mod profile;
 pub mod rtu;
 pub mod tcp;
 

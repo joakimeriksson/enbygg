@@ -1,25 +1,31 @@
 //! Device profiles: which registers a device has and what they mean.
 //!
-//! A profile is a TOML file (built in, see [`builtin`]) or the `[[plugin.register]]` lists of
-//! the plugin's config, in the same format. Registers are numbered as the device's manual
+//! A profile is a TOML file (built in, see `builtin`, with the `toml` feature) or a list of
+//! registers in a config, in the same format. The Modbus plugin uses it to poll through a
+//! Modbus TCP gateway, and PLC nodes use it to poll their own RS-485 bus: the server sends the
+//! node the resolved registers ([`Resolved`]) as JSON. Registers are numbered as the device's manual
 //! numbers them; `offset` turns that into protocol addresses (`address = register + offset`),
 //! because manuals disagree on counting from 0 or 1.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use enbygg_modbus::Table;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-/// The profiles that ship with the plugin.
+use crate::{Response, Table};
+
+/// The profiles that ship with enbygg.
+#[cfg(feature = "toml")]
 pub const BUILTIN: &[(&str, &str)] = &[(
     "systemair-residential",
     include_str!("../profiles/systemair-residential.toml"),
 )];
 
+#[cfg(feature = "toml")]
 pub fn builtin(name: &str) -> Option<&'static str> {
     BUILTIN.iter().find(|(n, _)| *n == name).map(|(_, t)| *t)
 }
 
+#[cfg(feature = "toml")]
 pub fn builtin_names() -> String {
     BUILTIN
         .iter()
@@ -63,7 +69,7 @@ fn default_max_gap() -> u16 {
 }
 
 /// A register that names the model, read once before polling starts.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Identify {
     pub register: u16,
@@ -77,7 +83,7 @@ pub struct Identify {
     pub version: Vec<u16>,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TableName {
     #[default]
@@ -98,7 +104,7 @@ impl TableName {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ValueType {
     #[default]
@@ -119,7 +125,7 @@ impl ValueType {
 }
 
 /// One value of the device, and the entity it becomes.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RegisterDef {
     pub key: String,
@@ -130,41 +136,45 @@ pub struct RegisterDef {
     #[serde(default, rename = "type")]
     pub ty: ValueType,
     /// For 32-bit types: low word first.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub swap_words: bool,
     /// value = raw × scale + add.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scale: Option<f64>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub add: Option<f64>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unit: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_class: Option<String>,
     /// `measurement` (default for numbers), `total` or `total_increasing`.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state_class: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub precision: Option<u8>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
     /// Raw value → text. With `writable`, the entity is a select of these options.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub values: BTreeMap<String, String>,
     /// One bit of a register (0 = least significant): a binary sensor.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bit: Option<u8>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub invert: bool,
     /// May enbygg write it? Selects (with `values`) and coils (switches) only.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub writable: bool,
     /// Writing it is saved in the device's EEPROM or flash, which wears out: refused unless
     /// the config says `allow_persistent_writes = true`.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub persistent: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub diagnostic: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 /// What a register becomes.
@@ -240,13 +250,14 @@ impl RegisterDef {
 }
 
 /// Parse a profile file.
+#[cfg(feature = "toml")]
 pub fn parse(text: &str) -> Result<Profile, String> {
     toml::from_str(text).map_err(|e| e.to_string())
 }
 
 /// Check a set of registers before anything is read: one clear message per mistake.
 pub fn validate(registers: &[RegisterDef], offset: i32) -> Result<(), String> {
-    let mut keys = std::collections::BTreeSet::new();
+    let mut keys = BTreeSet::new();
     for r in registers {
         let at = format!("register `{}` ({})", r.key, r.register);
         if r.key.trim().is_empty() || !r.key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
@@ -364,4 +375,104 @@ pub fn plan(registers: &[RegisterDef], offset: i32, max_block: u16, max_gap: u16
         });
     }
     blocks
+}
+
+/// A device's registers, ready to poll: a profile with a config's changes applied, checked.
+/// This is also what the server sends a PLC node for each device on its bus.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Resolved {
+    pub registers: Vec<RegisterDef>,
+    pub offset: i32,
+    pub max_block: u16,
+    pub max_gap: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identify: Option<Identify>,
+}
+
+impl Resolved {
+    /// `profile` (if any), then `extra` registers (a key the profile has replaces its
+    /// register), then an `offset` override; checked with [`validate`], and refused if a
+    /// writable register writes to EEPROM unless `allow_persistent`.
+    pub fn new(
+        profile: Option<&Profile>,
+        extra: Vec<RegisterDef>,
+        offset: Option<i32>,
+        allow_persistent: bool,
+    ) -> Result<Self, String> {
+        let mut registers = profile.map(|p| p.registers.clone()).unwrap_or_default();
+        let keys: BTreeSet<String> = extra.iter().map(|r| r.key.clone()).collect();
+        registers.retain(|r| !keys.contains(&r.key));
+        registers.extend(extra);
+        let offset = offset.or(profile.map(|p| p.offset)).unwrap_or(0);
+        if registers.is_empty() {
+            return Err("nothing to read: give a profile or a list of registers".into());
+        }
+        validate(&registers, offset)?;
+        if !allow_persistent && let Some(r) = registers.iter().find(|r| r.writable && r.persistent)
+        {
+            return Err(format!(
+                "`{}` is writable, but the device saves every write to its EEPROM, which wears \
+                 out; set `allow_persistent_writes = true` to allow it, or drop `writable`",
+                r.key
+            ));
+        }
+        Ok(Self {
+            registers,
+            offset,
+            max_block: profile.map_or_else(default_max_block, |p| p.max_block),
+            max_gap: profile.map_or_else(default_max_gap, |p| p.max_gap),
+            identify: profile.and_then(|p| p.identify.clone()),
+        })
+    }
+
+    /// The reads that cover every register.
+    pub fn plan(&self) -> Vec<Block> {
+        plan(&self.registers, self.offset, self.max_block, self.max_gap)
+    }
+
+    /// The protocol address of a register number.
+    pub fn address(&self, register: u16) -> Option<u16> {
+        u16::try_from(i64::from(register) + i64::from(self.offset)).ok()
+    }
+}
+
+/// One register's value, from a read.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Reading {
+    /// A coil, discrete input or register bit, after `invert`.
+    On(bool),
+    /// A number, scaled.
+    Number(f64),
+    /// A register with named values: the raw value, to look up in `values`.
+    Raw(i64),
+}
+
+/// The value of register `def` in the answer `r` to the read `block` (whose address is the
+/// protocol address `block.address`), if the answer holds it.
+pub fn reading(
+    def: &RegisterDef,
+    address: u16,
+    block: &Block,
+    r: &Response<'_>,
+) -> Option<Reading> {
+    let at = usize::from(address.checked_sub(block.address)?);
+    match r {
+        Response::Bits(bits) => bits.get(at).map(|on| Reading::On(on != def.invert)),
+        Response::Registers(words) => {
+            let w: Vec<u16> = (at..at + usize::from(def.ty.words()))
+                .filter_map(|j| words.get(j))
+                .collect();
+            if let Some(bit) = def.bit {
+                return w
+                    .first()
+                    .map(|v| Reading::On(((v >> bit) & 1 == 1) != def.invert));
+            }
+            let raw = def.raw(&w)?;
+            Some(match def.shape() {
+                Shape::Text | Shape::Select => Reading::Raw(raw as i64),
+                _ => Reading::Number(def.scaled(raw)),
+            })
+        }
+        Response::Written => None,
+    }
 }

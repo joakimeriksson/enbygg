@@ -13,6 +13,7 @@
 
 pub mod client;
 pub mod drive;
+pub mod modbus;
 #[cfg(test)]
 mod tests;
 
@@ -46,6 +47,8 @@ pub struct PlcNodesConfig {
     pub broker: BrokerConfig,
     /// `.storage/enbygg.plc_nodes`: the master key.
     pub storage: PathBuf,
+    /// Modbus devices on the nodes' RS-485 buses (`[[plc_nodes.modbus]]`).
+    pub modbus: Vec<modbus::ModbusDevice>,
 }
 
 /// The master key, created on first use.
@@ -108,6 +111,8 @@ struct NodeState {
     /// How the last program sent to it went: sending, deployed or failed.
     deploy: Json,
     entities: Option<NodeEntities>,
+    /// The hash of the `bus` message last sent to it.
+    bus_sent: Option<String>,
 }
 
 /// A program for a node that has not said hello yet, sent when it does.
@@ -133,6 +138,8 @@ struct Inner {
     forwarded: BTreeMap<String, String>,
     /// Node (id or name, lowercase) → the program it should run.
     wanted: BTreeMap<String, Wanted>,
+    /// Modbus devices on the nodes' buses.
+    buses: Vec<modbus::BusDevice>,
 }
 
 type Shared = Arc<Mutex<Inner>>;
@@ -151,11 +158,16 @@ pub fn start(hass: &Hass, config: PlcNodesConfig) -> Result<(), String> {
         out: out_tx,
         forwarded: BTreeMap::new(),
         wanted: BTreeMap::new(),
+        buses: Vec::new(),
     }));
-    let filters = ["hello", "status", "ack", "monitor", "call", "program"]
-        .iter()
-        .map(|leaf| format!("{}/+/{leaf}", protocol::PREFIX))
-        .collect();
+    let buses = modbus::add_entities(hass, &Arc::downgrade(&inner), config.modbus);
+    inner.lock().buses = buses;
+    let filters = [
+        "hello", "status", "ack", "monitor", "call", "program", "values",
+    ]
+    .iter()
+    .map(|leaf| format!("{}/+/{leaf}", protocol::PREFIX))
+    .collect();
     tokio::spawn(client::run(config.broker, filters, in_tx, out_rx));
     register_services(hass, &inner);
 
@@ -283,6 +295,16 @@ impl Inner {
                 }
                 node.status = status;
                 self.update_entities(id);
+                self.send_bus(id);
+            }
+            "values" => {
+                let (Some(node), Ok(v)) =
+                    (self.nodes.get(id), serde_json::from_slice::<Json>(payload))
+                else {
+                    return;
+                };
+                let hello = node.hello.clone();
+                modbus::apply_values(&mut self.buses, id, &hello, &v);
             }
             "ack" => {
                 let Ok(ack) = serde_json::from_slice::<Json>(payload) else {
@@ -360,6 +382,66 @@ impl Inner {
             }
             "call" => self.call(id, payload),
             _ => {}
+        }
+    }
+
+    /// Send a node the Modbus devices on its bus, if it does not have them yet.
+    fn send_bus(&mut self, id: &str) {
+        let Some(node) = self.nodes.get(id) else {
+            return;
+        };
+        if !node.online {
+            return;
+        }
+        let devices: Vec<&modbus::BusDevice> = self
+            .buses
+            .iter()
+            .filter(|d| modbus::on_node(d, id, &node.hello))
+            .collect();
+        if devices.is_empty() {
+            return;
+        }
+        let name = node.hello["name"].as_str().unwrap_or(id).to_string();
+        if node.hello["bus"].is_null() {
+            if node.bus_sent.as_deref() != Some("") {
+                tracing::warn!(
+                    "plc nodes: {name} has no RS-485 port, so it cannot poll {}",
+                    devices
+                        .iter()
+                        .map(|d| d.cfg.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+                if let Some(n) = self.nodes.get_mut(id) {
+                    n.bus_sent = Some(String::new());
+                }
+            }
+            return;
+        }
+        let msg = modbus::bus_message(&devices);
+        let hash = msg["hash"].as_str().unwrap_or_default().to_string();
+        if node.status["bus"]["hash"].as_str() == Some(hash.as_str())
+            || node.bus_sent.as_deref() == Some(hash.as_str())
+        {
+            return;
+        }
+        tracing::info!(
+            "plc nodes: sending {name} its RS-485 devices: {}",
+            devices
+                .iter()
+                .map(|d| d.cfg.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        let key = self.key(id);
+        let counter = self.next_counter();
+        self.publish(
+            protocol::topic(id, "bus"),
+            seal(Some(&key), counter, &msg),
+            true,
+        );
+        if let Some(n) = self.nodes.get_mut(id) {
+            n.bus_sent = Some(hash);
         }
     }
 

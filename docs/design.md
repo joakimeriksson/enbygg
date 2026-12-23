@@ -284,7 +284,7 @@ community libraries:
   and Modbus RTU (CRC-16, frame lengths, the 3.5-character gap). No dependencies, `no_std`, no
   allocator: the same code builds for the plugin (also as WebAssembly), the simulators, and
   ESP32 firmware (checked against `riscv32imac-unknown-none-elf`, the C3/C6 target).
-- **Profiles** (`plugins/modbus/profiles/*.toml`): registers with type (u16, i16, u32, i32, f32,
+- **Profiles** (`crates/enbygg-modbus/profiles/*.toml`): registers with type (u16, i16, u32, i32, f32,
   word order), scale and offset, unit and device class, named values, single bits, and which
   are writable. `offset` maps the manual's numbering to protocol addresses, since manuals count
   from 0 or 1. An `[identify]` register names the model before polling starts.
@@ -622,9 +622,11 @@ the network can write to.
 **Steps.** 1: direct addresses in the compiler, and the node logic with the simulated node
 (done). 2: the server side, with deploy and monitoring on the PLC page (done; see
 [plc-nodes.md](plc-nodes.md)). 3: the ESP32-S3 firmware, in esp32sim (done: deploys, pins,
-and a power cycle without network), with an M5Stack StamPLC profile (relays, buttons, screen;
-built, not yet run on a board) and on a board. 4: the classic ESP32 and RS-485 (Modbus
-master from the program).
+and a power cycle without network), with an M5Stack StamPLC profile (relays, buttons, screen),
+and on a real StamPLC (done). 4: RS-485 (done on the StamPLC; tested against a
+simulated unit): Modbus devices from profiles, polled by the node, as entities in enbygg and as
+local entities for the node's program (`[[plc_nodes.modbus]]`, see plc-nodes.md). Next: the
+classic ESP32.
 
 A program saved before its node has connected waits in enbygg and is sent when the node says
 hello. The node's own counter for signed messages is saved in blocks of 1000, so it keeps

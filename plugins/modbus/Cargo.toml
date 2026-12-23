@@ -11,7 +11,7 @@ crate-type = ["rlib", "cdylib"]
 
 [dependencies]
 enbygg-plugin.workspace = true
-enbygg-modbus.workspace = true
+enbygg-modbus = { workspace = true, features = ["toml"] }
 serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true

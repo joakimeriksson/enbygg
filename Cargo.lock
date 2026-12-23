@@ -304,6 +304,11 @@ dependencies = [
 [[package]]
 name = "enbygg-modbus"
 version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "toml",
+]
 
 [[package]]
 name = "enbygg-mqtt"
@@ -325,8 +330,10 @@ dependencies = [
 name = "enbygg-plc-node"
 version = "0.1.0"
 dependencies = [
+ "enbygg-modbus",
  "enbygg-mqtt",
  "enbygg-rules",
+ "serde",
  "serde_json",
  "sha2",
 ]
@@ -336,6 +343,7 @@ name = "enbygg-plc-nodes"
 version = "0.1.0"
 dependencies = [
  "enbygg-core",
+ "enbygg-modbus",
  "enbygg-mqtt",
  "enbygg-mqtt-broker",
  "enbygg-plc-node",

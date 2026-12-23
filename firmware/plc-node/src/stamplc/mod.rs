@@ -35,6 +35,7 @@ use esp_idf_svc::hal::delay::BLOCK;
 use esp_idf_svc::hal::gpio::{Output, PinDriver, Pins};
 use esp_idf_svc::hal::i2c::{I2C0, I2cConfig, I2cDriver};
 use esp_idf_svc::hal::spi::SPI2;
+use esp_idf_svc::hal::uart::UART1;
 use esp_idf_svc::hal::units::FromValueType;
 
 use crate::screen::{BoardOptions, Screen};
@@ -133,6 +134,8 @@ pub struct Board {
     // SD card's chip select.
     _lcd_reset: PinDriver<'static, Output>,
     _sd_cs: PinDriver<'static, Output>,
+    /// The PWR-485 connector: a SIT3088 transceiver on GPIO 0 (TX), 39 (RX) and 46 (DE).
+    pub rs485: Option<crate::rs485::Port>,
 }
 
 impl Board {
@@ -141,9 +144,25 @@ impl Board {
         _adc1: ADC1<'static>,
         i2c0: I2C0<'static>,
         spi2: SPI2<'static>,
+        uart1: UART1<'static>,
         options: BoardOptions,
     ) -> Result<Self, String> {
         let e = |e: esp_idf_svc::sys::EspError| e.to_string();
+        // GPIO 0 is also the boot-mode pin; as the idle-high TX line it stays high, as booting
+        // needs.
+        let rs485 = match crate::rs485::spawn(
+            uart1,
+            pins.gpio0,
+            pins.gpio39,
+            pins.gpio46,
+            "PWR-485 (GPIO 0 TX, 39 RX, 46 DE)",
+        ) {
+            Ok(p) => Some(p),
+            Err(err) => {
+                log::warn!("{err}");
+                None
+            }
+        };
         let mut lcd_reset = PinDriver::output(pins.gpio3).map_err(e)?;
         lcd_reset.set_high().map_err(e)?;
         let mut sd_cs = PinDriver::output(pins.gpio10).map_err(e)?;
@@ -166,6 +185,7 @@ impl Board {
             read_failed: false,
             _lcd_reset: lcd_reset,
             _sd_cs: sd_cs,
+            rs485,
         };
         board.setup_relays_and_inputs()?;
         if let Err(err) = board.setup_front() {

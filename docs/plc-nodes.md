@@ -135,11 +135,61 @@ cargo run -p enbygg-plc-nodes --example sim_node -- \
 It appears on the PLC page as **Simulated tank**. Save a file with `{node 'Simulated tank'}`
 and watch the level rise and fall.
 
+## Modbus devices on the node's RS-485 port
+
+A node with an RS-485 port (the StamPLC's PWR-485) can poll Modbus RTU devices itself: a
+ventilation unit, a heat pump, an energy meter. It uses the same profiles as the
+[Modbus plugin](../crates/enbygg-modbus/profiles), and keeps polling when Wi-Fi or enbygg is
+down. In `enbygg.toml`:
+
+```toml
+[[plc_nodes.modbus]]
+node = "StamPLC"                     # the node, by name or id
+name = "Ventilation"
+profile = "systemair-residential"
+# unit = 1                           # the device's Modbus address
+# baud = 9600                        # parity = "none", stop_bits = 1 (one setting per bus)
+# poll = 10                          # seconds between reads
+# room = "Utility room"
+# read_only = true                   # never write, whatever the profile allows
+```
+
+What happens:
+
+- The device's entities exist as soon as enbygg starts (`sensor.ventilation_supply_air_temperature`,
+  `select.ventilation_fan_level`, …), unavailable until the node reports.
+- enbygg sends the node the profile's registers, signed like a program. The node saves them, so
+  after a power cut it polls again without the server.
+- The node reads the registers in as few requests as the profile allows, and sends enbygg only
+  the values that changed. A unit that stops answering goes unavailable, with a log line that
+  says what to check.
+- Choosing a fan level in enbygg goes to the node as a signed write; the node writes the
+  register and reads it back.
+- **A program on the node reads and commands these entities locally**: a program with
+  `{entity 'sensor.ventilation_outdoor_air_temperature'}` and
+  `CALL_SERVICE('select.select_option', 'select.ventilation_fan_level', '{"option":"Low"}')`
+  gets its values from the bus and writes to the unit directly, also when the network is down.
+  The same program on the server goes through enbygg instead.
+
+**Wiring the StamPLC's PWR-485** (HT3.96, 4 pins; from M5Stack's schematic):
+
+| Pin | Signal |
+|---|---|
+| 1 | GND |
+| 2 | The board's supply voltage, out: **leave it unconnected** unless the device is meant to be powered from it |
+| 3 | A |
+| 4 | B |
+
+Connect A to the device's A (sometimes "D+" or "+") and B to its B ("D−", "−"). If nothing
+answers, swapping A and B is the first thing to try: makers disagree on the names. The slide
+switch next to the connector adds 120 Ω termination: turn it on when the StamPLC is at one end
+of a long cable; on a short cable to one device it usually works either way.
+
 ## Real hardware
 
 The firmware is in [`firmware/plc-node`](../firmware/plc-node/README.md): Rust on ESP-IDF, for
-the ESP32-S3, either generic pins or the M5Stack StamPLC with its relays, buttons and screen
-(the classic ESP32 and RS-485 come next). Flash it, then set it up over
+the ESP32-S3, either generic pins or the M5Stack StamPLC with its relays, buttons, screen and
+RS-485 port. Flash it, then set it up over
 its serial console:
 
 ```text
@@ -151,4 +201,5 @@ set name Pump house
 reboot
 ```
 
-It has been tested in the esp32sim emulator; a real board is next.
+It runs on a real StamPLC (relays, buttons, screen, deploy and live values tested); its RS-485
+port is tested against a simulated unit, and on a real device next.
