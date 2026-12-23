@@ -7,7 +7,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [features]
-default = ["demo", "dirigera", "hue", "zigbee2mqtt", "mqtt", "p1", "modbus", "ntfy", "shelly", "broker", "wasm"]
+default = ["demo", "dirigera", "hue", "zigbee2mqtt", "mqtt", "p1", "modbus", "ntfy", "shelly", "broker", "plc-nodes", "wasm"]
 demo = ["dep:enbygg-demo"]
 # Built-in plugins.
 dirigera = ["dep:enbygg-plugin-dirigera"]
@@ -20,10 +20,13 @@ zigbee2mqtt = ["dep:enbygg-plugin-zigbee2mqtt"]
 mqtt = ["dep:enbygg-plugin-mqtt"]
 # The built-in MQTT broker, for Zigbee2MQTT and other MQTT devices.
 broker = ["dep:enbygg-mqtt-broker"]
+# PLC programs on ESP32 nodes, over MQTT.
+plc-nodes = ["dep:enbygg-plc-nodes"]
 # Running `.wasm` plugins (wasmi).
 wasm = ["enbygg-plugin-host/wasm"]
 
 [dependencies]
+enbygg-plc-nodes = { workspace = true, optional = true }
 enbygg-core.workspace = true
 enbygg-ha-api.workspace = true
 enbygg-history.workspace = true

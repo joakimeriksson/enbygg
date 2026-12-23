@@ -29,6 +29,8 @@ struct Config {
     history: enbygg_history::HistoryConfig,
     demo: DemoConfig,
     mqtt: MqttSection,
+    /// `[plc_nodes]`: PLC programs on ESP32 nodes.
+    plc_nodes: PlcNodesSection,
     /// Plugin instances: `[[plugin]]` sections with `use = "p1"` (built in) or
     /// `wasm = "plugins/x.wasm"`, plus the plugin's own settings.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -61,6 +63,21 @@ impl Default for MqttSection {
             users: Default::default(),
         }
     }
+}
+
+/// `[plc_nodes]`: the MQTT broker enbygg's PLC nodes use. Without `host`, enbygg's own broker.
+#[derive(Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+struct PlcNodesSection {
+    enabled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    host: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    port: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    username: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    password: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -325,6 +342,7 @@ struct Args {
 #[derive(Debug, PartialEq)]
 enum Command {
     Plugins,
+    PlcKey(String),
 }
 
 const USAGE: &str = "\
@@ -332,6 +350,7 @@ enbygg: a minimal Home Assistant core
 
 Usage: enbygg [options]
        enbygg plugins   List the built-in plugins and their settings
+       enbygg plc-key ID   Print the key to give the PLC node ID
 
 Options:
   --config DIR     Configuration directory (default: ./config)
@@ -377,6 +396,7 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Option<Args>, Stri
                 return Ok(None);
             }
             "plugins" => args.command = Some(Command::Plugins),
+            "plc-key" => args.command = Some(Command::PlcKey(value("plc-key")?)),
             other => return Err(format!("unknown option: {other}\n\n{USAGE}")),
         }
     }
@@ -461,6 +481,11 @@ async fn run(args: Args) -> Result<(), String> {
         tracing::warn!("set latitude and longitude in enbygg.toml: sunrise and sunset use them");
     }
     enbygg_core::domains::sun::setup(&hass);
+
+    #[cfg(feature = "plc-nodes")]
+    if config.plc_nodes.enabled && !args.safe_mode {
+        start_plc_nodes(&hass, &config, &config_dir)?;
+    }
 
     if config.rules.enabled && !args.safe_mode {
         let demo = config.demo.enabled && cfg!(feature = "demo");
@@ -566,6 +591,45 @@ async fn shutdown_signal() {
     tracing::info!("shutting down");
 }
 
+#[cfg(feature = "plc-nodes")]
+fn start_plc_nodes(
+    hass: &enbygg_core::Hass,
+    config: &Config,
+    config_dir: &Path,
+) -> Result<(), String> {
+    let s = &config.plc_nodes;
+    let own = config.mqtt.broker && s.host.is_none();
+    if s.host.is_none() && !config.mqtt.broker {
+        return Err("[plc_nodes] needs a broker: set host, or turn on [mqtt] broker = true".into());
+    }
+    let broker = enbygg_plc_nodes::BrokerConfig {
+        host: s.host.clone().unwrap_or_else(|| "127.0.0.1".into()),
+        port: s.port.unwrap_or(if own { config.mqtt.port } else { 1883 }),
+        username: s.username.clone(),
+        password: s.password.clone(),
+        client_id: format!("enbygg-plc-{}", enbygg_core::ids::random_hex(4)),
+    };
+    enbygg_plc_nodes::start(
+        hass,
+        enbygg_plc_nodes::PlcNodesConfig {
+            broker,
+            storage: config_dir.join(".storage").join("enbygg.plc_nodes"),
+        },
+    )
+}
+
+#[cfg(feature = "plc-nodes")]
+fn print_plc_key(config_dir: &Path, node: &str) -> Result<(), String> {
+    let storage = config_dir.join(".storage").join("enbygg.plc_nodes");
+    println!("{}", enbygg_plc_nodes::node_key_hex(&storage, node)?);
+    Ok(())
+}
+
+#[cfg(not(feature = "plc-nodes"))]
+fn print_plc_key(_: &Path, _: &str) -> Result<(), String> {
+    Err("this build has no PLC node support (feature plc-nodes)".into())
+}
+
 fn main() -> ExitCode {
     let args = match parse_args(std::env::args().skip(1)) {
         Ok(Some(a)) => a,
@@ -599,6 +663,7 @@ fn main() -> ExitCode {
             print_plugins();
             Ok(())
         }
+        Some(Command::PlcKey(node)) => print_plc_key(&args.config_dir, &node),
         None => runtime.block_on(run(args)),
     };
     match result {

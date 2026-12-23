@@ -70,6 +70,8 @@ const HELP_ST = {
   VAR_GLOBAL: { t: "VAR_GLOBAL", d: "Variables shared by every program in the file. A program uses one by listing it under VAR_EXTERNAL." },
   VAR_EXTERNAL: { t: "VAR_EXTERNAL", d: "Uses a VAR_GLOBAL from this file inside a program." },
   END_VAR: { t: "END_VAR", d: "Ends a block of variable declarations." },
+  AT: { t: "AT %IX0.0: a pin", d: "Ties a variable to a pin of the PLC node that runs the program: %IX is an input bit (a button), %IW an input word (a level, 0–65535), %QX an output bit (a relay), %QW an output word. The node lists its pins; outputs go to their safe value when the program stops.", ex: "VAR\n  start AT %IX0.0 : BOOL;\n  level AT %IW0 : INT;\n  pump AT %QX0.0 : BOOL;\nEND_VAR" },
+  "{node": { t: "{node 'name'}", d: "Runs this file on a PLC node (an ESP32) instead of in enbygg. Saving checks it here and sends it to the node, signed; the node runs it on its own, even when enbygg or the network is down. Put it before PROGRAM.", ex: "{node 'Pump house'}\nPROGRAM Pump\n  (* … *)\nEND_PROGRAM" },
   RETAIN: { t: "RETAIN", d: "Keeps the variable's value when enbygg restarts (VAR RETAIN … END_VAR)." },
   IF: { t: "IF … THEN … ELSIF … ELSE … END_IF", d: "Does something only when a condition is TRUE.", ex: "IF humidity > 70.0 THEN\n  wet := TRUE;\nELSIF humidity < 60.0 THEN\n  wet := FALSE;\nEND_IF;", ins: "IF  THEN\n  \nEND_IF;\n" },
   CASE: { t: "CASE … OF … END_CASE", d: "Picks one branch by a number.", ex: "CASE step OF\n  0: lamp := FALSE;\n  1: lamp := TRUE;\nELSE\n  step := 0;\nEND_CASE;" },
@@ -167,7 +169,7 @@ function helpFor(file, text, pos) {
     if (w.startsWith("{")) return HELP_ST[w.toLowerCase().split(/\W/).filter(Boolean).map((x, i) => i ? x : "{" + x)[0]] || null;
     const lineStart = text.lastIndexOf("\n", pos - 1) + 1;
     const line = text.slice(lineStart, text.indexOf("\n", pos) < 0 ? undefined : text.indexOf("\n", pos));
-    const prag = line.match(/\{(entity|task|events|title)\b/i);
+    const prag = line.match(/\{(entity|task|events|title|node)\b/i);
     if (prag && pos - lineStart >= line.indexOf("{")) return HELP_ST["{" + prag[1].toLowerCase()];
     const u = w.toUpperCase();
     if (/^T#|^TIME#/.test(u)) return HELP_ST["T#"];

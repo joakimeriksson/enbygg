@@ -26,6 +26,29 @@ pub fn state_topic(entity_id: &str) -> String {
     format!("{STATE_PREFIX}/{entity_id}")
 }
 
+/// A node's key, derived from the server's master key and the node's id, so the server needs
+/// to keep only one secret. Written to the node with its Wi-Fi settings.
+pub fn node_key(master: &[u8], node: &str) -> [u8; 32] {
+    hmac_sha256(master, format!("enbygg plc node key\n{node}").as_bytes())
+}
+
+/// Bytes as lowercase hex.
+pub fn to_hex(bytes: &[u8]) -> String {
+    hex(bytes)
+}
+
+/// Lowercase or uppercase hex to bytes.
+pub fn from_hex(text: &str) -> Option<Vec<u8>> {
+    let text = text.trim();
+    if !text.len().is_multiple_of(2) {
+        return None;
+    }
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(text.get(i..i + 2)?, 16).ok())
+        .collect()
+}
+
 /// SHA-256, as lowercase hex.
 pub fn sha256_hex(data: &[u8]) -> String {
     hex(&Sha256::digest(data))

@@ -383,6 +383,7 @@ fn boots_its_saved_program_without_the_server() {
         program,
         retained: None,
         counter: 1,
+        out_base: 0,
     };
     let mut t = T::offline(
         config(Some(KEY)),
@@ -421,6 +422,7 @@ fn retain_values_are_saved_and_restored() {
         program: saved(&t.out, "program").cloned(),
         retained: saved(&t.out, "retained").cloned(),
         counter: 10,
+        out_base: 0,
     };
     // After a power cycle the count goes on from 3.
     let mut t = T::offline(
@@ -472,4 +474,47 @@ fn watching_sends_live_values_for_a_minute() {
     t.out.clear();
     t.at(75.0);
     assert!(published(&t.out, "monitor").is_empty());
+}
+
+#[test]
+fn the_nodes_own_counter_keeps_growing_across_reboots() {
+    let mut t = T::new();
+    t.deploy(PUMP);
+    let base = saved(&t.out, "out_base").cloned().unwrap();
+    assert_eq!(base, json!(1000));
+    let first_call = |t: &T| {
+        t.out.iter().rev().find_map(|o| match o {
+            Output::Publish { topic, payload, .. } if topic.ends_with("/call") => {
+                serde_json::from_slice::<Json>(payload).ok()?["c"].as_u64()
+            }
+            _ => None,
+        })
+    };
+    t.state("binary_sensor.dark", "on");
+    assert_eq!(first_call(&t), Some(1));
+    // After a reboot the node starts where it saved, above everything it may have sent.
+    let stored = Stored {
+        program: saved(&t.out, "program").cloned(),
+        out_base: 1000,
+        ..Default::default()
+    };
+    let mut t = T::offline(
+        config(Some(KEY)),
+        stored,
+        &[("%IW0", 50.0), ("%IX0.1", 0.0)],
+    );
+    assert_eq!(saved(&t.out, "out_base"), Some(&json!(2000)));
+    t.send(Input::Connected);
+    t.state("binary_sensor.dark", "on");
+    assert_eq!(first_call(&t), Some(1001));
+}
+
+#[test]
+fn node_keys_derive_from_the_master_key() {
+    use crate::protocol::{from_hex, node_key, to_hex};
+    let a = node_key(b"master", "a0b1c2d3e4f5");
+    assert_ne!(a, node_key(b"master", "a0b1c2d3e4f6"));
+    assert_eq!(from_hex(&to_hex(&a)).unwrap(), a);
+    assert_eq!(from_hex("0aFF").unwrap(), [10, 255]);
+    assert!(from_hex("abc").is_none() && from_hex("zz").is_none());
 }

@@ -103,7 +103,13 @@ pub struct Stored {
     pub retained: Option<Json>,
     /// The last counter accepted from the server.
     pub counter: u64,
+    /// Where the node's own counter (for its calls) may start after a reboot.
+    pub out_base: u64,
 }
+
+/// How far the node's own counter may run before the next value is saved: the counter must
+/// keep growing across reboots, or the server would take a rebooted node's calls for replays.
+const OUT_BLOCK: u64 = 1000;
 
 /// The time, as the firmware's clocks give it.
 #[derive(Clone, Copy, Debug)]
@@ -175,6 +181,7 @@ pub struct Node {
     running: bool,
     counter: u64,
     out_counter: u64,
+    out_limit: u64,
     io: BTreeMap<String, IoPoint>,
     /// Current value of every output, so forcing and safe values only send changes.
     outputs: BTreeMap<String, f64>,
@@ -212,7 +219,8 @@ impl Node {
             error: None,
             running: false,
             counter: stored.counter,
-            out_counter: clock.mono_us.max(0) as u64,
+            out_counter: stored.out_base,
+            out_limit: stored.out_base,
             io,
             outputs: BTreeMap::new(),
             readings: BTreeMap::new(),
@@ -225,6 +233,7 @@ impl Node {
             out: Vec::new(),
             config,
         };
+        node.reserve_counters();
         node.safe_outputs();
         for (addr, value) in inputs {
             node.readings.insert(addr.to_ascii_uppercase(), *value);
@@ -610,6 +619,9 @@ impl Node {
                     "entity_id": r.entity_id, "data": r.data,
                 });
                 self.out_counter += 1;
+                if self.out_counter >= self.out_limit {
+                    self.reserve_counters();
+                }
                 let payload = seal(self.config.key.as_deref(), self.out_counter, &call);
                 self.publish(&topic(&self.config.id.clone(), "call"), payload, false);
             }
@@ -702,6 +714,15 @@ impl Node {
             ack.to_string().into_bytes(),
             false,
         );
+    }
+
+    /// Save where the counter may start next time, before using the values up to it.
+    fn reserve_counters(&mut self) {
+        self.out_limit = self.out_counter.max(self.out_limit) + OUT_BLOCK;
+        self.out.push(Output::Save {
+            key: "out_base",
+            data: json!(self.out_limit),
+        });
     }
 
     fn feed_input(&mut self, addr: &str, value: f64) {

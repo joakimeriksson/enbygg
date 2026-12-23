@@ -121,8 +121,9 @@ pub struct InstanceInfo {
 #[derive(Default)]
 pub struct Engine {
     units: Vec<UnitState>,
-    /// Write every output on the first scan, off as well as on, as a PLC writes its output
-    /// image. Off by default: enbygg restarting must not switch off what someone turned on.
+    /// Write every direct-address output (`io.*`) on the first scan, off as well as on, as a
+    /// PLC writes its output image. Off by default; entities in the home always keep the rule
+    /// that a restart only switches things on, never off what someone turned on.
     full_output_image: bool,
     entities: Entities,
     /// RETAIN values to restore when a unit is loaded for the first time: `unit/instance/path`.
@@ -249,8 +250,9 @@ impl Engine {
         Self::default()
     }
 
-    /// Write every output on a program's first scan, as a PLC does, instead of only switching
-    /// things on. For PLC nodes, whose outputs are the program's own.
+    /// Write every direct-address output (`AT %Q…`, `io.*`) on a program's first scan, as a PLC
+    /// does, instead of only switching things on. For PLC nodes, whose pins are the program's
+    /// own; other entities keep the restart rule.
     pub fn set_full_output_image(&mut self, on: bool) {
         self.full_output_image = on;
     }
@@ -1393,7 +1395,8 @@ fn output_request(
         Value::Str(s) => !s.is_empty(),
         Value::Time(_) => true,
     };
-    if !full_image && (first || last.is_none()) {
+    let own_pin = full_image && b.entity.starts_with("io.");
+    if !own_pin && (first || last.is_none()) {
         // After a (re)start only switch things on, never off: restarting enbygg must not turn
         // off what someone switched on. Skip if the entity already matches.
         if !active {

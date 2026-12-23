@@ -118,7 +118,12 @@ struct FileState {
     /// The devices the running version drives continuously (`while` rules, bound outputs).
     outputs: Vec<String>,
     st: Option<String>,
+    /// The PLC node this file runs on, instead of in enbygg.
+    node: Option<String>,
 }
+
+/// File → how its last deploy to a PLC node went.
+type Deploys = Arc<Mutex<HashMap<String, Json>>>;
 
 /// Map from `automation.*` entity id to instance key, shared with the service handlers.
 type Keys = Arc<Mutex<HashMap<String, String>>>;
@@ -152,6 +157,7 @@ pub fn start(hass: &Hass, config: RulesConfig) {
         world_changed: false,
         saved_retain: HashMap::new(),
         log: activity,
+        deploys: Deploys::default(),
     };
     tokio::spawn(runner.run(rx));
 }
@@ -365,6 +371,7 @@ struct Runner {
     world_changed: bool,
     saved_retain: HashMap<String, Value>,
     log: Log,
+    deploys: Deploys,
 }
 
 impl Runner {
@@ -409,6 +416,10 @@ impl Runner {
     }
 
     fn on_event(&mut self, ev: &enbygg_core::Event) -> bool {
+        if &*ev.event_type == "plc_node_program" {
+            self.node_answered(ev);
+            return false;
+        }
         if &*ev.event_type != EVENT_STATE_CHANGED {
             return false;
         }
@@ -474,6 +485,8 @@ impl Runner {
                                 "skipped": f.skipped.iter().map(error_json).collect::<Vec<_>>(),
                                 "conflicts": conflicts_json(&self.conflicts(n, &f.outputs)),
                                 "structured_text": f.st,
+                                "node": f.node,
+                                "deploy": self.deploys.lock().get(n.as_str()).cloned(),
                             })
                         })
                         .collect()
@@ -810,6 +823,109 @@ impl Runner {
             .cloned()
     }
 
+    /// A PLC node answered a program: say so for the files that are for it.
+    fn node_answered(&mut self, ev: &enbygg_core::Event) {
+        let EventData::Json(d) = &ev.data else {
+            return;
+        };
+        let text = |k: &str| {
+            d.get(k)
+                .and_then(Json::as_str)
+                .unwrap_or_default()
+                .to_string()
+        };
+        let (id, name) = (text("node"), text("name"));
+        let ok = d.get("ok").and_then(Json::as_bool).unwrap_or(false);
+        let shown = if name.is_empty() {
+            id.clone()
+        } else {
+            name.clone()
+        };
+        let at = jiff::Timestamp::now().as_millisecond();
+        for (file, f) in &self.files {
+            let Some(node) = &f.node else { continue };
+            if !node.eq_ignore_ascii_case(&id) && !node.eq_ignore_ascii_case(&name) {
+                continue;
+            }
+            let status = if ok {
+                log(&self.log, file, "info", format!("running on {shown}"));
+                json!({"node": node, "state": "deployed", "at": at})
+            } else {
+                let why = format!("{shown} refused it: {}", text("error"));
+                log(&self.log, file, "error", why.clone());
+                json!({"node": node, "state": "failed", "error": why, "at": at})
+            };
+            self.deploys.lock().insert(file.clone(), status);
+        }
+    }
+
+    /// A file for a PLC node: checked here, then sent to the node, which runs it.
+    fn deploy_file(&mut self, name: &str, src: &str, node: String) -> bool {
+        let unloaded = self.engine.unit_names().iter().any(|u| u == name);
+        if unloaded {
+            self.engine.remove(name);
+        }
+        let state = self.files.entry(name.to_string()).or_default();
+        state.node = Some(node.clone());
+        state.skipped.clear();
+        state.outputs.clear();
+        state.st = None;
+        if let Err(e) = crate::compile_st(src, &self.config.options) {
+            if state.error.as_ref() != Some(&e) {
+                tracing::error!("rules: {name}, {e}; not sent to {node}");
+                log(&self.log, name, "error", format!("{e}; not sent to {node}"));
+            }
+            state.error = Some(e);
+            return unloaded;
+        }
+        state.error = None;
+        self.deploys.lock().insert(
+            name.to_string(),
+            json!({"node": node, "state": "sending", "at": jiff::Timestamp::now().as_millisecond()}),
+        );
+        let (hass, deploys, activity) = (self.hass.clone(), self.deploys.clone(), self.log.clone());
+        let (file, source) = (name.to_string(), src.to_string());
+        tokio::spawn(async move {
+            let mut data = Map::new();
+            data.insert("node".into(), json!(node));
+            data.insert("name".into(), json!(file.trim_end_matches(".st")));
+            data.insert("source".into(), json!(source));
+            let r = if hass.services().has("plc_nodes", "deploy") {
+                hass.call_service("plc_nodes", "deploy", data, Context::default(), true)
+                    .await
+                    .map_err(|e| e.to_string())
+            } else {
+                Err("PLC nodes are off: add a [plc_nodes] section to enbygg.toml".into())
+            };
+            let at = jiff::Timestamp::now().as_millisecond();
+            let status = match &r {
+                Ok(Some(v)) if v["waiting"].is_string() => {
+                    let why = v["waiting"].as_str().unwrap_or_default();
+                    tracing::info!("rules: {file}: {why}");
+                    log(&activity, &file, "info", why.to_string());
+                    json!({"node": node, "state": "waiting", "error": why, "at": at})
+                }
+                Ok(_) => {
+                    tracing::info!("rules: {file} deployed to {node}");
+                    log(&activity, &file, "info", format!("deployed to {node}"));
+                    json!({"node": node, "state": "deployed", "at": at})
+                }
+                Err(e) => {
+                    tracing::warn!("rules: {file}, deploying to {node}: {e}");
+                    log(
+                        &activity,
+                        &file,
+                        "error",
+                        format!("not deployed to {node}: {e}"),
+                    );
+                    json!({"node": node, "state": "failed", "error": e, "at": at})
+                }
+            };
+            deploys.lock().insert(file, status);
+        });
+        unloaded
+    }
+
     fn load_file(
         &mut self,
         name: &str,
@@ -825,6 +941,11 @@ impl Runner {
                 return false;
             }
         };
+        if name.ends_with(".st")
+            && let Some(node) = crate::node_target(&src)
+        {
+            return self.deploy_file(name, &src, node);
+        }
         let world = self.world();
         let result = compiler.compile(&src, &world, &self.config.options);
         let now = self.now();

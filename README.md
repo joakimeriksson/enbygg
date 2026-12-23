@@ -72,6 +72,7 @@ what the program would do without touching anything real.
 with timers, edges and counters. The **[rules playground](https://joakimeriksson.github.io/enbygg/play/)** runs the same engine in
 your browser (compiled to WebAssembly) against a simulated house, so you can try rules without
 installing anything.
+To run a program on an ESP32 instead, see [PLC nodes](docs/plc-nodes.md).
 
 **Cyclic PLC programs run event-driven.** A program on a 100 ms task would scan 864,000 times a
 day; enbygg skips the scans that would change nothing and wakes the program only when an input
@@ -418,6 +419,7 @@ scripts/build-plugins.sh                    # dist/plugins/*.wasm
 | `crates/enbygg-rules` | Rules engine: Structured Text compiler, bytecode VM, IEC function blocks and tasks, runner |
 | `crates/enbygg-rules-dsl` | The `.rules` language, translated to Structured Text |
 | `crates/enbygg-plc-node` | A PLC node's logic (ESP32): deployed programs, direct I/O, safe outputs, signed MQTT; no I/O of its own |
+| `crates/enbygg-plc-nodes` | enbygg's side of its PLC nodes: finds them over MQTT, deploys, forwards states and calls; a simulated node to try it |
 | `crates/enbygg-rules-wasm` | The rules engine for the browser: the docs site's playground |
 | `crates/enbygg-plugin` | Plugin SDK: events, actions, entity types, test harness, WebAssembly export |
 | `crates/enbygg-plugin-host` | Runs plugins natively or in wasmi; network with manifest checks and pinned TLS; supervision |

@@ -213,6 +213,7 @@ dependencies = [
  "enbygg-ha-api",
  "enbygg-history",
  "enbygg-mqtt-broker",
+ "enbygg-plc-nodes",
  "enbygg-plugin-dirigera",
  "enbygg-plugin-host",
  "enbygg-plugin-hue",
@@ -328,6 +329,22 @@ dependencies = [
  "enbygg-rules",
  "serde_json",
  "sha2",
+]
+
+[[package]]
+name = "enbygg-plc-nodes"
+version = "0.1.0"
+dependencies = [
+ "enbygg-core",
+ "enbygg-mqtt",
+ "enbygg-mqtt-broker",
+ "enbygg-plc-node",
+ "enbygg-rules",
+ "parking_lot",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

@@ -63,6 +63,17 @@ impl From<CompileError> for SourceError {
     }
 }
 
+/// The PLC node a Structured Text file is for, from `{node 'Pump house'}` before its PROGRAM;
+/// `None` for a program that runs in enbygg itself.
+pub fn node_target(src: &str) -> Option<String> {
+    st::parse(src).ok()?.pous.iter().find_map(|p| {
+        p.pragmas
+            .iter()
+            .find(|g| g.name.eq_ignore_ascii_case("node"))
+            .and_then(|g| g.first())
+    })
+}
+
 /// Parse and compile Structured Text.
 pub fn compile_st(src: &str, opts: &Options) -> Result<code::CompiledUnit, SourceError> {
     let unit = st::parse(src)?;

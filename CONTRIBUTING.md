@@ -42,7 +42,7 @@ architecture check enforces it.
 |---|---|---|
 | Binary | `enbygg` | everything; nothing depends on it |
 | Edge | `enbygg-ha-api` | core, history |
-| Services | `enbygg-history`, `enbygg-rules` (its `server` feature), `enbygg-plugin-host`, `enbygg-demo` | core; the host also the plugin SDK |
+| Services | `enbygg-history`, `enbygg-rules` (its `server` feature), `enbygg-plugin-host`, `enbygg-demo`, `enbygg-plc-nodes` | core; the host also the plugin SDK; plc-nodes also rules, `enbygg-mqtt` and `enbygg-plc-node` |
 | Kernel | `enbygg-core` | `enbygg-ids` |
 | Languages | `enbygg-rules` (without `server`), `enbygg-rules-dsl`, `enbygg-rules-wasm`, `enbygg-plc-node` | each other, `enbygg-ids` |
 | Plugins | `plugins/*` | `enbygg-plugin`, `enbygg-mqtt`, `enbygg-modbus` |
@@ -57,7 +57,8 @@ Where to put something:
 - **Something the rules languages can say:** `enbygg-rules-dsl` for `.rules`, `enbygg-rules` for
   Structured Text. Both compile to the same program, so engine features work for both.
 - **What a PLC node (ESP32) does:** `enbygg-plc-node`, which has no I/O; the firmware only
-  carries out its outputs.
+  carries out its outputs. **How enbygg talks to nodes** (discovery, deploy, calls, monitoring):
+  `enbygg-plc-nodes`.
 - **A Home Assistant API command** the frontend or apps need: `enbygg-ha-api`.
 - **enbygg's own pages** (Graphs, PLC, heat pump) and their `/api/enbygg/…` endpoints: for now
   also `enbygg-ha-api`, but they may only use the kernel's public API and services, never HA

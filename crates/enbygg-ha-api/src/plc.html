@@ -69,6 +69,10 @@
   .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--run); }
   .dot.stopped { background: transparent; box-shadow: inset 0 0 0 1.5px var(--muted); }
   .dot.fault { background: var(--fault); }
+  .nodes { margin-top: 14px; border-top: 1px solid var(--hair); padding-top: 8px; }
+  .nodes h4 { margin: 0 0 4px 8px; font-size: 13px; color: var(--muted); font-weight: 600; }
+  .nodes .prog { cursor: default; }
+  small.forced { color: var(--fault); font-weight: 600; }
   .new { margin-top: 10px; border: 1px dashed var(--hair); background: transparent; border-radius: 6px; padding: 6px 12px; cursor: pointer; width: 100%; text-align: left; color: var(--muted); }
   .new:hover { border-color: var(--muted); color: var(--ink); }
   .newform { margin-top: 10px; display: grid; gap: 8px; }
@@ -275,6 +279,8 @@ const state = {
   flash: new Set(),
   open: new Set(),    // programs whose "how it runs" is open
   help: null,         // the help shown beside the editor
+  nodes: null,        // plc_nodes.list, or null when PLC nodes are off
+  nodeMon: null,      // plc_nodes.monitor of the selected file's node
 };
 
 // Sign-in: the HA frontend's tokens, same origin (as on the Graphs page).
@@ -294,10 +300,11 @@ async function token() {
   }
   return t.access_token;
 }
-async function call(service, data) {
+async function call(service, data, domain = "rules") {
   const tk = await token();
   if (!tk) throw new Error("signin");
-  const r = await fetch(`/api/services/rules/${service}?return_response`, {
+  const respond = !(domain === "plc_nodes" && service === "command");
+  const r = await fetch(`/api/services/${domain}/${service}${respond ? "?return_response" : ""}`, {
     method: "POST",
     headers: { Authorization: "Bearer " + tk, "content-type": "application/json" },
     body: JSON.stringify(data || {}),
@@ -310,7 +317,7 @@ async function call(service, data) {
   let j = null;
   try { j = JSON.parse(text); } catch {}
   if (!r.ok) throw new Error((j && j.message) || text || r.statusText);
-  return j.service_response;
+  return respond ? j.service_response : null;
 }
 async function loadEntities() {
   const tk = await token();
@@ -582,6 +589,10 @@ function renderTree() {
     const s = statusOf(i);
     if (s === "running") running++; else if (s === "stopped") stopped++; else faults++;
   }
+  for (const f of mon.files) if (f.node) {
+    const s = nodeDot(nodeOf(f.node));
+    if (s === "running") running++; else if (s === "fault") faults++; else stopped++;
+  }
   const bad = mon.files.filter((f) => f.error || f.skipped?.length).length;
   const parts = [`${running} running`];
   if (stopped) parts.push(`${stopped} stopped`);
@@ -592,12 +603,136 @@ function renderTree() {
     const unit = mon.units.find((u) => u.unit === f.file);
     const insts = unit ? unit.instances : [];
     return `<div class="file">
-      <button type="button" data-file="${esc(f.file)}" aria-current="${f.file === state.file}">${esc(f.file)}<small>${insts.length}</small></button>
+      <button type="button" data-file="${esc(f.file)}" aria-current="${f.file === state.file}">${esc(f.file)}<small>${f.node ? "node" : insts.length}</small></button>
       ${f.error ? `<div class="bad">Error on line ${esc(lineOf(f.error))}</div>`
         : f.skipped?.length ? `<div class="bad">${f.skipped.length === 1 ? `Rule on line ${f.skipped[0].line} left out` : `${f.skipped.length} rules left out`}</div>` : ""}
-      ${insts.map((i) => `<div class="prog" data-file="${esc(f.file)}" data-jump="${esc(i.key)}"><span class="dot ${statusOf(i)}"></span><span>${esc(i.title || i.name)}</span></div>`).join("")}
+      ${f.node ? `<div class="prog" data-file="${esc(f.file)}"><span class="dot ${nodeDot(nodeOf(f.node))}"></span><span>on ${esc(nodeOf(f.node)?.name || f.node)}, ${esc(deployWord(f))}</span></div>`
+        : insts.map((i) => `<div class="prog" data-file="${esc(f.file)}" data-jump="${esc(i.key)}"><span class="dot ${statusOf(i)}"></span><span>${esc(i.title || i.name)}</span></div>`).join("")}
     </div>`;
-  }).join("");
+  }).join("") + nodesTree();
+}
+// PLC nodes: ESP32s that run a Structured Text file themselves.
+function nodeOf(name) {
+  const n = (state.nodes || []).find((x) => x.id === name || (x.name || "").toLowerCase() === String(name).toLowerCase());
+  return n || null;
+}
+function nodeDot(n) {
+  if (!n || !n.online) return "stopped";
+  return n.state === "running" ? "running" : n.state === "faulted" ? "fault" : "stopped";
+}
+function nodeWord(n) {
+  if (!n) return "not found";
+  if (!n.online) return "offline";
+  return { running: "running", stopped: "stopped", faulted: "stopped by an error", no_program: "waiting for a program" }[n.state] || n.state || "unknown";
+}
+// How the file's last deploy went: the node's own record once it has one, else the runner's.
+function deployOf(f) {
+  const n = nodeOf(f.node);
+  return (n && n.deploy && (!f.deploy || n.deploy.at >= f.deploy.at - 1000)) ? n.deploy : f.deploy;
+}
+function deployWord(f) {
+  const d = deployOf(f);
+  if (f.error) return "not sent: it has an error";
+  if (!d) return "not sent yet";
+  if (d.state === "sending") return "sending";
+  if (d.state === "waiting") return "waiting for the node";
+  if (d.state === "failed") return "not deployed";
+  return nodeWord(nodeOf(f.node));
+}
+function nodesTree() {
+  if (!state.nodes || !state.nodes.length) return "";
+  const used = new Set(state.mon.files.filter((f) => f.node).map((f) => nodeOf(f.node)?.id));
+  return `<div class="nodes"><h4>PLC nodes</h4>${state.nodes.map((n) => `<div class="prog" title="${esc(n.board || "")}"><span class="dot ${nodeDot(n)}"></span><span>${esc(n.name)}, ${esc(nodeWord(n))}${used.has(n.id) ? "" : ""}</span></div>`).join("")}</div>`;
+}
+function nodeHtml(f) {
+  const n = nodeOf(f.node);
+  const d = deployOf(f) || {};
+  const m = state.nodeMon && state.nodeMon.node === n?.id ? state.nodeMon : null;
+  const status = m?.status || {};
+  const sent = f.error ? `<p class="fault">Not sent to the node: the file has an error. ${esc(f.error)}</p>`
+    : d.state === "failed" ? `<p class="fault">Not deployed: ${esc(d.error || "no answer")}.</p>`
+    : d.state === "sending" ? `<p class="note">Sending to the node…</p>`
+    : d.state === "waiting" ? `<p class="note">Waiting: ${esc(d.error || "the node has not connected yet")}.</p>` : "";
+  if (!n) {
+    const known = (state.nodes || []).map((x) => x.name).join(", ");
+    return `<section class="program">${sent}<p class="empty">No PLC node called ${esc(f.node)} has connected${state.nodes === null ? ", and PLC nodes are off: add a [plc_nodes] section to enbygg.toml" : known ? `. The nodes are ${esc(known)}` : " yet"}.</p></section>`;
+  }
+  const st = nodeDot(n);
+  const running = n.online && n.state === "running";
+  const io = n.io || [];
+  const vals = m?.monitor?.io || {};
+  const forced = new Set(n.forced || []);
+  const pins = io.length ? `<table class="io">${io.map((p) => {
+    const v = vals[p.addr]?.value;
+    const isBit = /X/i.test(p.addr) || /^%[IQ]\d+$/i.test(p.addr);
+    const shown = v === undefined || v === null ? "–" : isBit ? (v ? "TRUE" : "FALSE") : String(v);
+    const on = isBit && v ? " on" : "";
+    const f2 = forced.has(p.addr) || vals[p.addr]?.forced;
+    const act = f2 ? `<button class="btn" type="button" data-nact="release" data-addr="${esc(p.addr)}">Release</button>`
+      : `<button class="btn" type="button" data-nact="force" data-addr="${esc(p.addr)}" data-bit="${isBit}" data-now="${esc(shown)}">Force</button>`;
+    return `<tr><td><code>${esc(p.addr)}</code></td><td><span class="ent">${esc(p.name)}<small>${esc(p.pin || "")}${p.output ? " · output" : " · input"}</small></span></td><td><span class="val${on}">${esc(shown)}</span>${f2 ? ' <small class="forced">forced</small>' : ""}</td><td>${n.online ? act : ""}</td></tr>`;
+  }).join("")}</table>` : `<p class="note">This node lists no pins.</p>`;
+  const meta = [n.board, n.firmware && "firmware " + n.firmware, status.uptime_s != null && "up " + dur(status.uptime_s * 1000),
+    status.scans != null && status.scans.toLocaleString(lang) + " scans"].filter(Boolean).join(", ");
+  const insecure = n.secured === false ? `<p class="fault">This node accepts programs without a signature. Give it its key: run <code>enbygg plc-key ${esc(n.id)}</code> and set it on the node.</p>` : "";
+  const prog = m?.monitor?.program;
+  const units = Array.isArray(prog) ? prog : prog?.units || [];
+  const progs = units.flatMap((u) => u.instances.map((i) => nodeProgramHtml(f.file, i, u))).join("");
+  return `<section class="program">
+    <div class="ptitle">
+      <span class="dot ${st}" title="${esc(nodeWord(n))}"></span>
+      <h3>${esc(n.name)}</h3>
+      <span class="meta">${esc(nodeWord(n))}${meta ? ", " + esc(meta) : ""}</span>
+      <span class="acts">${n.online ? (running ? `<button class="btn" type="button" data-nact="stop">Stop</button>` : `<button class="btn" type="button" data-nact="run">Run</button>`) : ""}
+        <button class="btn" type="button" data-nact="deploy">Deploy again</button></span>
+    </div>
+    ${sent}${insecure}
+    ${n.state === "faulted" && n.error ? `<p class="fault">Stopped by an error: ${esc(n.error)}. Its outputs are at their safe values. Run starts it again.</p>` : ""}
+    ${n.state === "stopped" ? `<p class="note">Stopped: its outputs are at their safe values.</p>` : ""}
+    <div class="group"><h4>Pins</h4>${pins}<p class="note">The node runs this file itself and keeps running it without enbygg. Force holds a pin at a value until you release it.</p></div>
+  </section>${progs}`;
+}
+function nodeProgramHtml(file, inst, unit) {
+  const st = statusOf(inst);
+  const code = programText(file, inst);
+  const tm = timers(file, inst);
+  const rows = Object.entries(inst.vars).filter(([k]) => !k.includes("."));
+  const vt = rows.length ? `<table class="io">${rows.map(([k, v]) => `<tr><td>${esc(k)}</td><td><small style="color:var(--muted)">${esc(inst.types?.[k] || "")}</small></td><td>${badge(v, inst.types?.[k])}</td></tr>`).join("")}</table>` : "";
+  return `<section class="program" id="p-${esc(inst.key)}">
+    <div class="ptitle"><span class="dot ${st}"></span><h3>${esc(inst.title || inst.name)}</h3>
+      <span class="meta">${esc(taskText(inst.task))}, on the node, ${inst.scans.toLocaleString(lang)} scan${inst.scans === 1 ? "" : "s"}${inst.overruns ? `, ${inst.overruns} overrun${inst.overruns === 1 ? "" : "s"}` : ""}</span></div>
+    <div class="cols">
+      <div>
+        ${vt ? `<div class="group"><h4>Variables</h4>${vt}</div>` : ""}
+        ${tm ? `<div class="group"><h4>Timers</h4>${tm}</div>` : ""}
+      </div>
+      <div>${code ? `<h4>Logic, live</h4><pre class="logic">${logicHtml(code, inst, unit)}</pre>` : ""}</div>
+    </div>
+  </section>`;
+}
+async function nodeAction(t) {
+  const f = state.mon.files.find((x) => x.file === state.file);
+  const n = f && nodeOf(f.node);
+  if (!f) return;
+  try {
+    const a = t.dataset.nact;
+    if (a === "deploy") { await call("reload"); toast(`Sending ${f.file} to ${n?.name || f.node}`); }
+    else if (!n) return;
+    else if (a === "run" || a === "stop") await call("command", { node: n.id, cmd: a }, "plc_nodes");
+    else if (a === "release") await call("command", { node: n.id, cmd: "release", addr: t.dataset.addr }, "plc_nodes");
+    else if (a === "force") {
+      let v;
+      if (t.dataset.bit === "true") v = t.dataset.now === "TRUE" ? 0 : 1;
+      else {
+        const raw = prompt(`Force ${t.dataset.addr} to which value?`, t.dataset.now === "–" ? "0" : t.dataset.now);
+        if (raw === null) return;
+        v = +raw;
+        if (isNaN(v)) { toast("Give a number."); return; }
+      }
+      await call("command", { node: n.id, cmd: "force", addr: t.dataset.addr, value: v }, "plc_nodes");
+    }
+    setTimeout(refresh, 400);
+  } catch (err) { toast(err.message); }
 }
 const lineOf = (e) => (String(e).match(/line (\d+)/) || [, "?"])[1];
 
@@ -625,7 +760,9 @@ function renderMain() {
   const fights = (f.conflicts || []).map((c) =>
     `<div class="fileerr warn">${esc(c.name)} is also controlled by ${c.files.map((x) => `<a href="#" data-file="${esc(x)}">${esc(x)}</a>`).join(" and ")}, so the programs will fight over it. Let one program control it, or combine the rules in one file.</div>`).join("");
   const err = fights + (f.error ? `<div class="fileerr">This file has an error, so its last good version is still running. ${esc(f.error)}. <a href="#" data-goto="${esc(lineOf(f.error))}">Show in the source</a></div>` : "") + skipped;
-  if (state.tab === "online") {
+  if (state.tab === "online" && f.node) {
+    main.innerHTML = head + fights + nodeHtml(f) + activityHtml(file);
+  } else if (state.tab === "online") {
     const body = unit.instances.length
       ? unit.instances.map((i) => programHtml(file, i, unit)).join("")
       : `<p class="empty">Nothing is running from this file.${f.error ? "" : " It has no programs yet: add one in the source."}</p>`;
@@ -966,6 +1103,8 @@ const HELP_ST = {
   VAR_GLOBAL: { t: "VAR_GLOBAL", d: "Variables shared by every program in the file. A program uses one by listing it under VAR_EXTERNAL." },
   VAR_EXTERNAL: { t: "VAR_EXTERNAL", d: "Uses a VAR_GLOBAL from this file inside a program." },
   END_VAR: { t: "END_VAR", d: "Ends a block of variable declarations." },
+  AT: { t: "AT %IX0.0: a pin", d: "Ties a variable to a pin of the PLC node that runs the program: %IX is an input bit (a button), %IW an input word (a level, 0–65535), %QX an output bit (a relay), %QW an output word. The node lists its pins; outputs go to their safe value when the program stops.", ex: "VAR\n  start AT %IX0.0 : BOOL;\n  level AT %IW0 : INT;\n  pump AT %QX0.0 : BOOL;\nEND_VAR" },
+  "{node": { t: "{node 'name'}", d: "Runs this file on a PLC node (an ESP32) instead of in enbygg. Saving checks it here and sends it to the node, signed; the node runs it on its own, even when enbygg or the network is down. Put it before PROGRAM.", ex: "{node 'Pump house'}\nPROGRAM Pump\n  (* … *)\nEND_PROGRAM" },
   RETAIN: { t: "RETAIN", d: "Keeps the variable's value when enbygg restarts (VAR RETAIN … END_VAR)." },
   IF: { t: "IF … THEN … ELSIF … ELSE … END_IF", d: "Does something only when a condition is TRUE.", ex: "IF humidity > 70.0 THEN\n  wet := TRUE;\nELSIF humidity < 60.0 THEN\n  wet := FALSE;\nEND_IF;", ins: "IF  THEN\n  \nEND_IF;\n" },
   CASE: { t: "CASE … OF … END_CASE", d: "Picks one branch by a number.", ex: "CASE step OF\n  0: lamp := FALSE;\n  1: lamp := TRUE;\nELSE\n  step := 0;\nEND_CASE;" },
@@ -1063,7 +1202,7 @@ function helpFor(file, text, pos) {
     if (w.startsWith("{")) return HELP_ST[w.toLowerCase().split(/\W/).filter(Boolean).map((x, i) => i ? x : "{" + x)[0]] || null;
     const lineStart = text.lastIndexOf("\n", pos - 1) + 1;
     const line = text.slice(lineStart, text.indexOf("\n", pos) < 0 ? undefined : text.indexOf("\n", pos));
-    const prag = line.match(/\{(entity|task|events|title)\b/i);
+    const prag = line.match(/\{(entity|task|events|title|node)\b/i);
     if (prag && pos - lineStart >= line.indexOf("{")) return HELP_ST["{" + prag[1].toLowerCase()];
     const u = w.toUpperCase();
     if (/^T#|^TIME#/.test(u)) return HELP_ST["T#"];
@@ -1303,6 +1442,8 @@ document.addEventListener("click", async (e) => {
     state.tab = t.dataset.tab;
     history.replaceState(null, "", "#" + new URLSearchParams({ file: state.file, tab: state.tab }));
     renderMain();
+  } else if (t.dataset.nact) {
+    await nodeAction(t);
   } else if (t.dataset.act) {
     const key = t.dataset.key;
     try {
@@ -1403,6 +1544,29 @@ opened(CLK := door);
 count(CU := opened.Q, R := FALSE, PV := 1000);
 END_PROGRAM
 `; } },
+    { label: "Program for a PLC node (ESP32)", make(name) {
+      const n = (state.nodes || [])[0];
+      const io = n?.io || [{ addr: "%IX0.0", name: "button", output: false }, { addr: "%QX0.0", name: "relay", output: true }];
+      const ident = (s, i) => (String(s).toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "") || "pin" + i).replace(/^(\d)/, "_$1");
+      const decl = io.map((p, i) => `  ${ident(p.name, i)} AT ${p.addr} : ${/X/i.test(p.addr) ? "BOOL" : "INT"};${p.pin ? " (* " + p.pin + " *)" : ""}`).join("\n");
+      const ins = io.filter((p) => !p.output), outs = io.filter((p) => p.output);
+      const body = outs.length && ins.length
+        ? `${ident(outs[0].name, io.indexOf(outs[0]))} := ${/X/i.test(ins[0].addr) ? ident(ins[0].name, io.indexOf(ins[0])) : ident(ins[0].name, io.indexOf(ins[0])) + " < 40"};`
+        : "(* Your logic here. *)";
+      return `(* Runs on the PLC node itself, as a real PLC: it reads its pins, runs this, writes
+   its pins, and keeps going without enbygg. Outputs go to their safe value when it stops.
+   AT %IX/%IW are its inputs (bits, words), AT %QX/%QW its outputs. *)
+
+{node '${n ? n.name : "Pump house"}'}
+{task 'cyclic' interval := T#100ms}
+PROGRAM ${name}
+VAR
+${decl}
+END_VAR
+
+${body}
+END_PROGRAM
+`; } },
     { label: "Empty program", make: (name) => `(* Structured Text (IEC 61131-3). Tie variables to devices with {entity '...'}. *)
 
 PROGRAM ${name}
@@ -1451,6 +1615,12 @@ async function refresh() {
   }
   state.mon = mon;
   if (!state.file || !mon.files.some((f) => f.file === state.file)) state.file = mon.files[0]?.file ?? null;
+  try { state.nodes = await call("list", {}, "plc_nodes"); } catch { state.nodes = null; }
+  const sel = mon.files.find((f) => f.file === state.file);
+  const node = sel?.node && nodeOf(sel.node);
+  if (node && node.online && state.tab === "online") {
+    try { state.nodeMon = await call("monitor", { node: node.id }, "plc_nodes"); } catch { state.nodeMon = null; }
+  } else state.nodeMon = null;
   for (const f of mon.files) {
     if (f.file === state.file && state.source[f.file] === undefined) {
       try { state.source[f.file] = (await call("read", { file: f.file })).source; } catch {}

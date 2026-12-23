@@ -619,9 +619,14 @@ server that deploys after the node's button is held at power-on. Calls from a no
 carried out for entities its current program declared. This holds on an MQTT broker anyone on
 the network can write to.
 
-**Steps.** 1: direct addresses in the compiler, and the node logic with the simulated node.
-2: the server side, with deploy and monitoring on the PLC page. 3: the ESP32-S3 firmware, in
-esp32sim and on a board. 4: the classic ESP32 and RS-485 (Modbus master from the program).
+**Steps.** 1: direct addresses in the compiler, and the node logic with the simulated node
+(done). 2: the server side, with deploy and monitoring on the PLC page (done; see
+[plc-nodes.md](plc-nodes.md)). 3: the ESP32-S3 firmware, in esp32sim and on a board. 4: the
+classic ESP32 and RS-485 (Modbus master from the program).
+
+A program saved before its node has connected waits in enbygg and is sent when the node says
+hello. The node's own counter for signed messages is saved in blocks of 1000, so it keeps
+growing across reboots without writing flash on every message.
 
 ### Ways to write rules
 
