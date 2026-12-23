@@ -51,11 +51,14 @@ and `source ~/export-esp.sh`. The first build downloads ESP-IDF (about 1 GB, int
 ```sh
 cd firmware/plc-node
 cargo build --release                      # generic ESP32-S3
-cargo build --release --features stamplc   # M5Stack StamPLC
+ESP_IDF_SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.stamplc" \
+  cargo build --release --features stamplc # M5Stack StamPLC
 espflash flash --monitor target/xtensa-esp32s3-espidf/release/enbygg-plc-node
 ```
 
-On the StamPLC, flash and use the console through its USB-C port.
+On the StamPLC, flash and use the console through its USB-C port. Its build puts the console
+there (`sdkconfig.stamplc`): the usual console pins, GPIO 43 and 44, are its CAN receiver and
+buzzer. Built without it, the StamPLC firmware refuses to compile.
 
 ## Settings
 

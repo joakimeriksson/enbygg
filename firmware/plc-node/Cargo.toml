@@ -38,5 +38,9 @@ debug = true
 opt-level = "z"
 debug = true
 
+[lints.rust]
+# Set by esp-idf-sys from the ESP-IDF configuration.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(esp_idf_esp_console_usb_serial_jtag)"] }
+
 [lints.clippy]
 unwrap_used = "deny"

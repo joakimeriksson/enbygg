@@ -15,6 +15,12 @@
 
 mod display;
 
+#[cfg(not(esp_idf_esp_console_usb_serial_jtag))]
+compile_error!(
+    "the StamPLC needs its console on USB: build with \
+     ESP_IDF_SDKCONFIG_DEFAULTS=\"sdkconfig.defaults;sdkconfig.stamplc\" cargo build --features stamplc"
+);
+
 use std::time::{Duration, Instant};
 
 use embedded_graphics::mono_font::MonoTextStyle;
