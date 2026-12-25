@@ -241,10 +241,7 @@ impl Runner {
     }
 
     fn permitted(&self, host: &str, port: u16) -> Result<(), enbygg_plugin::NetError> {
-        let ok = self.allowed.iter().any(|(h, p)| {
-            (h == "*" || h.eq_ignore_ascii_case(host)) && (p == "*" || *p == port.to_string())
-        });
-        if ok {
+        if permits(&self.allowed, host, port) {
             Ok(())
         } else {
             tracing::warn!(
@@ -781,10 +778,17 @@ fn write_private(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+/// Whether `host:port` matches one of the [`allowed`] patterns.
+pub(crate) fn permits(allowed: &[(String, String)], host: &str, port: u16) -> bool {
+    allowed.iter().any(|(h, p)| {
+        (h == "*" || h.eq_ignore_ascii_case(host)) && (p == "*" || *p == port.to_string())
+    })
 }
 
 /// The manifest's `host:port` patterns with `{key}` filled in from the config. A pattern whose
