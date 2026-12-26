@@ -132,6 +132,7 @@ password in the log (set `ENBYGG_ADMIN_PASSWORD` to choose it). Change it under 
 ```text
 enbygg [--config DIR] [--frontend DIR] [--port N] [--safe-mode] [--verbose]
 enbygg plugins     # list the built-in plugins and their settings
+enbygg list ngenic # what a plugin can reach: here, an Ngenic account's Tune systems and nodes
 ```
 
 ## Areas and devices
@@ -166,7 +167,7 @@ checks every connection against the plugin's manifest, pins TLS certificates of 
 network (or checks a public server's certificate the way a browser does), and restarts a
 crashed plugin with its entities `unavailable` meanwhile. See [docs/design.md](docs/design.md) §6.
 
-Two plugins are included as examples:
+These plugins are included:
 
 ### P1 / HAN electricity meter (`use = "p1"`)
 
@@ -226,6 +227,78 @@ key, so the Hue app and other systems paired with the bridge keep working. Light
 brightness, colour temperature), motion, temperature, light level and contact sensors, batteries
 and dimmer buttons appear with their Hue names and rooms, and change live over the bridge's event
 stream. Tested against recorded API responses, not yet against a real bridge.
+
+### Ngenic Tune (`use = "ngenic"`)
+
+[Ngenic Tune](https://ngenic.se) smart thermostats, and Ngenic Track meters, through Ngenic's
+cloud API. Create a personal access token at [developer.ngenic.se](https://developer.ngenic.se):
+
+```toml
+[[plugin]]
+use = "ngenic"
+token = "…"          # personal access token
+# tunes = ["…"]      # Tune systems to use (UUIDs); default: every one on the account
+# nodes = ["…"]      # nodes to read (UUIDs); default: every node of those Tune systems
+# interval = 300     # seconds between polls (at least 60); nodes report every 5 minutes
+```
+
+An account can reach any number of Tune systems. To choose, list what the token can see:
+
+```text
+$ enbygg list ngenic                  # uses the token in enbygg.toml; or add token=…
+Ngenic account: 2 Tune systems, 2 used ([x])
+[x] Villa Rosebud  f453152b-98d9-e611-80c3-0123456789ab  online
+    [x] Ngenic gateway  f253152b-…  no measurements
+        [x] Ngenic controller  c253152b-…  temperature_C, control_value_C
+        [x] Vardagsrum sensor  78668e1c-…  temperature_C, humidity_relative_percent  (room Vardagsrum, setpoint 21.5 °C)
+[x] Sommarstuga  a453152b-98d9-e611-80c3-0123456789ab  offline
+    …
+To choose, put these in the [[plugin]] section with use = "ngenic" in enbygg.toml …
+tunes = ["f453152b-…", "a453152b-…"]
+nodes = ["c253152b-…", "78668e1c-…", …]
+```
+
+Copy the `tunes` and `nodes` lines into the `[[plugin]]` section, remove what you do not want,
+and restart enbygg. A UUID may be shortened to its first 8 characters. `[x]` marks what the
+current settings use, so running the command again checks a choice. Give it the same
+`--config DIR` as the server when that is not `./config`. The running plugin logs the same tree
+when it starts, and every 6 hours.
+
+Each measurement of a chosen node that has data becomes a sensor: room temperature, humidity
+and target temperature, the outdoor temperature and control values (from the controller), and
+from a Track power and, depending on what it is connected to, current and voltage per phase
+(electricity) or flow and supply and return temperature (heat). A Track lists all 13 types
+whatever it measures, so after each discovery every type is asked for once and only those with
+a value become sensors and are polled. Room sensors land in their Ngenic room; Tracks are named
+"Ngenic Track electricity" or "Ngenic Track heat", with the UUID's first 8 characters added
+when two would share a name. The setpoint of each room whose sensor is chosen, the battery,
+radio signal and connectivity of each chosen node, and whether each chosen Tune's gateway is
+online are sensors too. When more than one Tune is used, names start with the Tune's name.
+
+Both kinds of Track, optical (on an electricity or district heating meter) and HAN (on an
+electricity meter's HAN port), also get energy counters: "… energy" and, where the meter
+reports any, "… produced energy", in kWh. They are `total_increasing`, so they can be chosen in
+the Energy dashboard: an electricity Track as grid consumption (and return to grid), a heat
+Track as gas, where HA puts district heating in kWh. Ngenic has no meter reading, only energy
+per hour, so a counter starts at 0 when the plugin first sees it and adds the hours from then
+on; it is saved with the plugin's state and carries on after a restart, including the hours
+enbygg was down (up to a week). An hour is final once it is 3 hours old; data that a Track
+delivers later than that, after being offline, is not counted.
+
+Ngenic allows 40 requests a minute per user, shared with the Ngenic app, so the plugin sends
+at most one every 2 seconds; on an HTTP 429 it pauses a minute and carries on. A poll of an
+account with three Tune systems and 22 nodes takes about two minutes; choosing fewer nodes
+makes it quicker.
+
+- **Read-only for now.** Setting a room's target temperature (`PUT /rooms/{room}`) needs a
+  number entity, which plugins cannot create yet.
+- Entities of a Tune or node you stop using stay, `unavailable`; delete them under
+  **Settings → Entities**.
+- A refused token stops the plugin and says so.
+- Requests are verified against public certificate authorities, unlike the LAN plugins, which
+  pin their device's certificate. Written against Ngenic's OpenAPI description v3.0.0, tested
+  against a fake API, and run against a real account with three Tune systems, Tracks on
+  electricity and heat, and 22 nodes.
 
 ### Zigbee devices through Zigbee2MQTT
 
@@ -430,6 +503,7 @@ scripts/build-plugins.sh                    # dist/plugins/*.wasm
 | `plugins/p1` | P1/HAN electricity meters (DSMR telegrams over TCP) |
 | `plugins/dirigera` | IKEA DIRIGERA hub: pairing, devices, live events |
 | `plugins/hue` | Philips Hue Bridge (API v2): pairing, lights and sensors, live event stream |
+| `plugins/ngenic` | Ngenic Tune thermostats and Track meters through Ngenic's cloud API |
 | `plugins/zigbee2mqtt` | Zigbee devices through Zigbee2MQTT's own device list |
 | `plugins/mqtt` | Devices that announce themselves over MQTT (HA discovery) |
 | `plugins/modbus` | Modbus devices described by profiles (Systemair SAVE included) |

@@ -27,6 +27,7 @@ enbygg-modbus = { path = "crates/enbygg-modbus" }
 enbygg-plugin-modbus = { path = "plugins/modbus" }
 enbygg-plugin-ntfy = { path = "plugins/ntfy" }
 enbygg-plugin-shelly = { path = "plugins/shelly" }
+enbygg-plugin-ngenic = { path = "plugins/ngenic" }
 enbygg-plc-node = { path = "crates/enbygg-plc-node" }
 enbygg-plc-nodes = { path = "crates/enbygg-plc-nodes" }
 enbygg-rules = { path = "crates/enbygg-rules", default-features = false }

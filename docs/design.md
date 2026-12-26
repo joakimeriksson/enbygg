@@ -89,7 +89,7 @@ Python integrations in-process.
 | `plugins/zigbee2mqtt`, `enbygg-mqtt`, `enbygg-mqtt-broker` | Zigbee2MQTT as a plugin (its own device list, no templates), the MQTT protocol without I/O, and a built-in broker | M1 (done) |
 | `enbygg-plugin` | Plugin SDK: events, actions, typed entities, test harness, WebAssembly export (§6) | done |
 | `enbygg-plugin-host` | Runs plugins natively or in wasmi; manifest-checked network, pinned TLS, supervision (§6) | done |
-| `plugins/p1`, `plugins/dirigera`, `plugins/hue`, `plugins/shelly`, `plugins/mqtt`, `plugins/ntfy` | Plugins: P1/HAN meters, IKEA DIRIGERA, Philips Hue, Shelly, MQTT discovery devices, ntfy notifications (§6) | done |
+| `plugins/p1`, `plugins/dirigera`, `plugins/hue`, `plugins/shelly`, `plugins/ngenic`, `plugins/mqtt`, `plugins/ntfy` | Plugins: P1/HAN meters, IKEA DIRIGERA, Philips Hue, Shelly, Ngenic Tune and Track (cloud), MQTT discovery devices, ntfy notifications (§6) | done |
 | `plugins/modbus`, `enbygg-modbus` | Modbus devices from profiles, and the Modbus protocol without I/O or `std` (also for ESP32 firmware) (§6) | done |
 | `enbygg-ids` | Entity ids and slugs, shared by the kernel and the rules languages (so the languages build without the kernel) | done |
 | `enbygg-rules-wasm` | The rules engine for the browser (the docs site's playground) | done |
@@ -232,7 +232,9 @@ The host (`enbygg-plugin-host`) owns everything with side effects:
   `"{host}:23"`). Anything else is refused with `not_permitted`, and logged.
 - **TLS pinned on first use.** LAN devices have self-signed certificates. A plugin passes the
   SHA-256 it pinned, or none to accept once and be told the fingerprint. A mismatch is a
-  `certificate_mismatch` error, never a silent accept. Public CAs are not supported yet.
+  `certificate_mismatch` error, never a silent accept. Cloud services, whose certificates are
+  renewed every few months, use `Tls::public()` instead: checked against Mozilla's CA list
+  (built in, so the OS certificate store does not matter) and the host name.
 - **Limits.** 15 s timeouts; 4 MiB per HTTP body or WebSocket message; idle WebSockets are pinged
   after 90 s and closed if silent 30 s more. A bounded 256-event queue per instance makes a chatty
   device slow itself down, not the house.

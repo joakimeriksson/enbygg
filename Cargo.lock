@@ -214,11 +214,13 @@ dependencies = [
  "enbygg-history",
  "enbygg-mqtt-broker",
  "enbygg-plc-nodes",
+ "enbygg-plugin",
  "enbygg-plugin-dirigera",
  "enbygg-plugin-host",
  "enbygg-plugin-hue",
  "enbygg-plugin-modbus",
  "enbygg-plugin-mqtt",
+ "enbygg-plugin-ngenic",
  "enbygg-plugin-ntfy",
  "enbygg-plugin-p1",
  "enbygg-plugin-shelly",
@@ -431,6 +433,14 @@ name = "enbygg-plugin-mqtt"
 version = "0.1.0"
 dependencies = [
  "enbygg-mqtt",
+ "enbygg-plugin",
+ "serde_json",
+]
+
+[[package]]
+name = "enbygg-plugin-ngenic"
+version = "0.1.0"
+dependencies = [
  "enbygg-plugin",
  "serde_json",
 ]

@@ -8,7 +8,9 @@
 //!   `.wasm` plugins run in the [`Wasm`] sandbox (wasmi) with a fuel and memory budget.
 //! - **The network on a leash.** Every connection and request is checked against the
 //!   plugin's manifest (`"{host}:{port}"` patterns filled from its config). TLS certificates
-//!   are pinned by SHA-256, trust on first use.
+//!   are pinned by SHA-256, trust on first use, or checked against public CAs for cloud APIs.
+//! - **Probing.** [`probe`] runs a plugin for a moment without a server, so a command-line tool
+//!   can show what it finds (`enbygg list ngenic`).
 //! - **Crashes stay contained.** A panic, trap or runaway loop restarts that one instance on a
 //!   5 s → 10 min backoff, with its entities `unavailable` meanwhile. A plugin that reports a
 //!   permanent failure (bad config, changed certificate) is stopped with its message logged.
@@ -16,6 +18,7 @@
 //!   so its `entity_id` and user settings survive restarts.
 
 mod net;
+mod probe;
 mod runner;
 mod runtime;
 
@@ -25,6 +28,7 @@ use std::sync::Arc;
 use enbygg_core::Hass;
 use enbygg_plugin::Json;
 
+pub use probe::probe;
 #[cfg(feature = "wasm")]
 pub use runtime::Wasm;
 pub use runtime::{Factory, Instance, native};

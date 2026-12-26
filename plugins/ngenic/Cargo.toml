@@ -1,0 +1,21 @@
+[package]
+name = "enbygg-plugin-ngenic"
+description = "enbygg plugin: Ngenic Tune smart thermostats and Track meters through Ngenic's cloud API"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+enbygg-plugin.workspace = true
+serde_json.workspace = true
+
+# Like the SDK: the WebAssembly export glue needs `unsafe`, so "deny" rather than "forbid".
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+unwrap_used = "deny"
