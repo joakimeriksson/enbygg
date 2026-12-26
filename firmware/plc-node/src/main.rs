@@ -12,7 +12,7 @@ mod board;
 mod clock;
 mod net;
 // Only boards with an RS-485 port use it.
-#[cfg_attr(not(feature = "stamplc"), allow(dead_code))]
+#[cfg_attr(not(any(feature = "stamplc", feature = "relay1ch")), allow(dead_code))]
 mod rs485;
 mod screen;
 mod settings;

@@ -1,4 +1,7 @@
-//! The board's pins, as the program sees them: a generic ESP32-S3 profile.
+//! The board's pins, as the program sees them: a generic ESP32-S3 profile, or with the
+//! `relay1ch` feature the Waveshare ESP32-S3-Relay-1CH.
+//!
+//! Generic ESP32-S3:
 //!
 //! | Address | Pin | What |
 //! |---|---|---|
@@ -6,13 +9,26 @@
 //! | `%IW0`, `%IW1` | GPIO 1, 2 (ADC1) | analog inputs in millivolts, 0–3100 |
 //! | `%QX0.0`–`%QX0.3` | GPIO 10–13 | outputs: a relay driver, an LED |
 //!
+//! Waveshare ESP32-S3-Relay-1CH (pins from Waveshare's demo code, `WS_GPIO.h`):
+//!
+//! | Address | Pin | What |
+//! |---|---|---|
+//! | `%IX0.0`, `%IX0.1` | GPIO 1, 2 | the side header's IO pins, pulled up: TRUE when closed to ground |
+//! | `%IX0.2` | GPIO 0 | the BOOT button: TRUE while pressed |
+//! | `%QX0.0` | GPIO 47 | the relay (COM to NO closes) |
+//! | RS-485 | GPIO 17 TX, 18 RX, 21 DE | the A+/B- terminals, for Modbus devices |
+//!
 //! Another board is another table here; the program and enbygg only see the addresses.
 
 use enbygg_plc_node::IoPoint;
-use esp_idf_svc::hal::adc::attenuation::DB_12;
-use esp_idf_svc::hal::adc::oneshot::config::{AdcChannelConfig, Calibration};
-use esp_idf_svc::hal::adc::oneshot::{AdcChannelDriver, AdcDriver};
-use esp_idf_svc::hal::adc::{ADC1, ADCU1};
+use esp_idf_svc::hal::adc::ADC1;
+#[cfg(not(feature = "relay1ch"))]
+use esp_idf_svc::hal::adc::{
+    ADCU1,
+    attenuation::DB_12,
+    oneshot::config::{AdcChannelConfig, Calibration},
+    oneshot::{AdcChannelDriver, AdcDriver},
+};
 use esp_idf_svc::hal::gpio::{Input, Output, PinDriver, Pins, Pull};
 use esp_idf_svc::hal::i2c::I2C0;
 use esp_idf_svc::hal::spi::SPI2;
@@ -20,7 +36,10 @@ use esp_idf_svc::hal::uart::UART1;
 
 use crate::screen::{BoardOptions, Screen};
 
+#[cfg(not(feature = "relay1ch"))]
 pub const BOARD: &str = "esp32s3";
+#[cfg(feature = "relay1ch")]
+pub const BOARD: &str = "waveshare-esp32s3-relay-1ch";
 
 /// A change smaller than this, in millivolts, is noise.
 const ADC_STEP_MV: f64 = 25.0;
@@ -52,7 +71,7 @@ pub struct Board {
     analog: Vec<AnalogIn>,
     outputs: Vec<DigitalOut>,
     invert: bool,
-    /// No RS-485 port on the plain board.
+    /// The RS-485 port, on boards that have one.
     pub rs485: Option<crate::rs485::Port>,
 }
 
@@ -62,7 +81,7 @@ impl Board {
         adc1: ADC1<'static>,
         _i2c0: I2C0<'static>,
         _spi2: SPI2<'static>,
-        _uart1: UART1<'static>,
+        uart1: UART1<'static>,
         options: BoardOptions,
     ) -> Result<Self, String> {
         let e = |e: esp_idf_svc::sys::EspError| e.to_string();
@@ -77,11 +96,68 @@ impl Board {
                 count: 0,
             });
         };
-        input("%IX0.0", PinDriver::input(pins.gpio4, Pull::Up).map_err(e)?);
-        input("%IX0.1", PinDriver::input(pins.gpio5, Pull::Up).map_err(e)?);
-        input("%IX0.2", PinDriver::input(pins.gpio6, Pull::Up).map_err(e)?);
-        input("%IX0.3", PinDriver::input(pins.gpio7, Pull::Up).map_err(e)?);
+        #[cfg(feature = "relay1ch")]
+        {
+            let _ = adc1;
+            input("%IX0.0", PinDriver::input(pins.gpio1, Pull::Up).map_err(e)?);
+            input("%IX0.1", PinDriver::input(pins.gpio2, Pull::Up).map_err(e)?);
+            input("%IX0.2", PinDriver::input(pins.gpio0, Pull::Up).map_err(e)?);
+            let mut outputs = Vec::new();
+            let mut relay = PinDriver::output(pins.gpio47).map_err(e)?;
+            relay.set_low().map_err(e)?;
+            outputs.push(DigitalOut {
+                addr: "%QX0.0",
+                pin: relay,
+            });
+            let rs485 = match crate::rs485::spawn(
+                uart1,
+                pins.gpio17,
+                pins.gpio18,
+                pins.gpio21,
+                "RS-485 A+/B- (GPIO 17 TX, 18 RX, 21 DE)",
+            ) {
+                Ok(port) => Some(port),
+                Err(err) => {
+                    log::warn!("RS-485 port: {err}");
+                    None
+                }
+            };
+            Ok(Self {
+                inputs,
+                analog: Vec::new(),
+                outputs,
+                invert: options.invert_inputs,
+                rs485,
+            })
+        }
+        #[cfg(not(feature = "relay1ch"))]
+        {
+            let _ = uart1;
+            input("%IX0.0", PinDriver::input(pins.gpio4, Pull::Up).map_err(e)?);
+            input("%IX0.1", PinDriver::input(pins.gpio5, Pull::Up).map_err(e)?);
+            input("%IX0.2", PinDriver::input(pins.gpio6, Pull::Up).map_err(e)?);
+            input("%IX0.3", PinDriver::input(pins.gpio7, Pull::Up).map_err(e)?);
+            let outs = [
+                pins.gpio10.degrade_output(),
+                pins.gpio11.degrade_output(),
+                pins.gpio12.degrade_output(),
+                pins.gpio13.degrade_output(),
+            ];
+            Self::generic(pins.gpio1, pins.gpio2, outs, adc1, inputs, e, options)
+        }
+    }
 
+    #[cfg(not(feature = "relay1ch"))]
+    #[allow(clippy::too_many_arguments)]
+    fn generic(
+        gpio1: esp_idf_svc::hal::gpio::Gpio1<'static>,
+        gpio2: esp_idf_svc::hal::gpio::Gpio2<'static>,
+        outs: [esp_idf_svc::hal::gpio::AnyOutputPin<'static>; 4],
+        adc1: ADC1<'static>,
+        inputs: Vec<DigitalIn>,
+        e: impl Fn(esp_idf_svc::sys::EspError) -> String + Copy,
+        options: BoardOptions,
+    ) -> Result<Self, String> {
         let adc: &'static AdcDriver<'static, ADCU1> =
             Box::leak(Box::new(AdcDriver::new(adc1).map_err(e)?));
         let config = AdcChannelConfig {
@@ -89,8 +165,8 @@ impl Board {
             calibration: Calibration::Curve,
             ..AdcChannelConfig::new()
         };
-        let mut a0 = AdcChannelDriver::new(adc, pins.gpio1, &config).map_err(e)?;
-        let mut a1 = AdcChannelDriver::new(adc, pins.gpio2, &config).map_err(e)?;
+        let mut a0 = AdcChannelDriver::new(adc, gpio1, &config).map_err(e)?;
+        let mut a1 = AdcChannelDriver::new(adc, gpio2, &config).map_err(e)?;
         let analog = vec![
             AnalogIn {
                 addr: "%IW0",
@@ -111,10 +187,12 @@ impl Board {
                 outputs.push(DigitalOut { addr, pin });
                 Ok(())
             };
-        output("%QX0.0", PinDriver::output(pins.gpio10).map_err(e)?)?;
-        output("%QX0.1", PinDriver::output(pins.gpio11).map_err(e)?)?;
-        output("%QX0.2", PinDriver::output(pins.gpio12).map_err(e)?)?;
-        output("%QX0.3", PinDriver::output(pins.gpio13).map_err(e)?)?;
+        for (addr, pin) in ["%QX0.0", "%QX0.1", "%QX0.2", "%QX0.3"]
+            .into_iter()
+            .zip(outs)
+        {
+            output(addr, PinDriver::output(pin).map_err(e)?)?;
+        }
         let mut board = Self {
             inputs,
             analog,
@@ -128,6 +206,15 @@ impl Board {
 
     /// What the node tells enbygg about its pins.
     pub fn io(&self) -> Vec<IoPoint> {
+        #[cfg(feature = "relay1ch")]
+        let gpio = |addr: &str| match addr {
+            "%IX0.0" => "GPIO 1 (side header)",
+            "%IX0.1" => "GPIO 2 (side header)",
+            "%IX0.2" => "GPIO 0 (BOOT button)",
+            "%QX0.0" => "GPIO 47 (relay)",
+            _ => "",
+        };
+        #[cfg(not(feature = "relay1ch"))]
         let gpio = |addr: &str| match addr {
             "%IX0.0" => "GPIO 4",
             "%IX0.1" => "GPIO 5",

@@ -26,6 +26,8 @@ embedded-graphics = { version = "0.8", optional = true }
 [features]
 # The M5Stack StamPLC instead of the generic ESP32-S3 pins: `cargo build --features stamplc`.
 stamplc = ["dep:embedded-graphics"]
+# The Waveshare ESP32-S3-Relay-1CH (one relay, RS-485, no screen): `--features relay1ch`.
+relay1ch = []
 
 [build-dependencies]
 embuild = "0.33"

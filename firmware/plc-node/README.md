@@ -46,6 +46,20 @@ invert_inputs 1`; if the screen is upside down, `set flip_display 1`; then `rebo
 A StamPLC build on another board stops at start ("the StamPLC's I/O chip … does not answer")
 and touches no pins but its own bus.
 
+## Waveshare ESP32-S3-Relay-1CH
+
+One relay, RS-485 and no screen, on a DIN rail; the server's PLC page shows what it does. Build
+with `--features relay1ch` (below). The pins come from Waveshare's demo code (`WS_GPIO.h`):
+
+| Address | Terminal | Pin |
+|---|---|---|
+| `%QX0.0` | the relay: COM to NO closes | GPIO 47 |
+| `%IX0.0`, `%IX0.1` | the side header's GPIO 1 and 2, pulled up: TRUE when closed to ground | GPIO 1, 2 |
+| `%IX0.2` | the BOOT button: TRUE while pressed | GPIO 0 |
+| RS-485 | A+ and B-, for Modbus devices (docs/plc-nodes.md) | GPIO 17 TX, 18 RX, 21 DE |
+
+Its USB-C port is the chip's own USB: the build puts the console there (`sdkconfig.relay1ch`).
+
 Another board is another file like `src/board.rs` or `src/stamplc/`.
 
 ## Build and flash
@@ -58,6 +72,8 @@ cd firmware/plc-node
 cargo build --release                      # generic ESP32-S3
 ESP_IDF_SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.stamplc" \
   cargo build --release --features stamplc # M5Stack StamPLC
+ESP_IDF_SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.relay1ch" \
+  cargo build --release --features relay1ch # Waveshare ESP32-S3-Relay-1CH
 espflash flash --monitor target/xtensa-esp32s3-espidf/release/enbygg-plc-node
 ```
 

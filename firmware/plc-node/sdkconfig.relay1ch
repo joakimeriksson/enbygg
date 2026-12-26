@@ -1,0 +1,4 @@
+# The Waveshare ESP32-S3-Relay-1CH: the console on the USB-C port (the chip's own USB). The
+# default, UART0, is not wired to anything you can reach on this board.
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
