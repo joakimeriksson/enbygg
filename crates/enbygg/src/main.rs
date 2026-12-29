@@ -111,6 +111,8 @@ fn builtin_plugins() -> Vec<Arc<dyn enbygg_plugin_host::Factory>> {
     out.push(enbygg_plugin_host::native::<enbygg_plugin_shelly::Shelly>());
     #[cfg(feature = "mqtt")]
     out.push(enbygg_plugin_host::native::<enbygg_plugin_mqtt::Mqtt>());
+    #[cfg(feature = "ngenic")]
+    out.push(enbygg_plugin_host::native::<enbygg_plugin_ngenic::Ngenic>());
     #[cfg(feature = "zigbee2mqtt")]
     out.push(enbygg_plugin_host::native::<
         enbygg_plugin_zigbee2mqtt::Zigbee2Mqtt,
@@ -216,6 +218,69 @@ fn load_wasm(path: &Path) -> Result<(Arc<dyn enbygg_plugin_host::Factory>, u64),
 #[cfg(not(feature = "wasm"))]
 fn load_wasm(_path: &Path) -> Result<(Arc<dyn enbygg_plugin_host::Factory>, u64), String> {
     Err("this build of enbygg cannot run WebAssembly plugins (feature `wasm`)".into())
+}
+
+/// `enbygg list <plugin>`: run the plugin briefly in its listing mode and print what it found.
+/// Its settings come from its `[[plugin]]` section in `enbygg.toml` (so secrets such as tokens
+/// need not be typed on the command line), overridden by `key=value` arguments.
+async fn list(
+    config_dir: &Path,
+    plugin: &str,
+    settings: &[(String, String)],
+) -> Result<(), String> {
+    let factory = builtin_plugins()
+        .into_iter()
+        .find(|f| f.manifest().id == plugin)
+        .ok_or(format!(
+            "no built-in plugin `{plugin}`; `enbygg plugins` lists them"
+        ))?;
+    if !factory.manifest().config.iter().any(|c| c.key == "list") {
+        return Err(format!("the `{plugin}` plugin cannot list what it sees"));
+    }
+    let mut config = serde_json::Map::new();
+    let path = config_dir.join(CONFIG_FILE);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => Some(text),
+        // No file: the settings come from the command line.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    if let Some(text) = text {
+        let file: Config = toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+        let section = file
+            .plugin
+            .iter()
+            .find(|t| t.get("use").and_then(toml::Value::as_str) == Some(plugin));
+        if let Some(serde_json::Value::Object(m)) =
+            section.and_then(|t| serde_json::to_value(t).ok())
+        {
+            config = m;
+        }
+    }
+    for (k, v) in settings {
+        config.insert(k.clone(), serde_json::Value::String(v.clone()));
+    }
+    config.insert("list".into(), serde_json::Value::Bool(true));
+    let actions = enbygg_plugin_host::probe(
+        &*factory,
+        serde_json::Value::Object(config),
+        // Plugins pace their requests (Ngenic: one every 2 s), so a large account takes a while.
+        std::time::Duration::from_secs(1800),
+    )
+    .await?;
+    for a in actions {
+        match a {
+            enbygg_plugin::Action::Log { level, message } => match level {
+                enbygg_plugin::Level::Warn => eprintln!("warning: {message}"),
+                enbygg_plugin::Level::Error => eprintln!("error: {message}"),
+                _ => println!("{message}"),
+            },
+            enbygg_plugin::Action::Notify { message } => println!("{message}"),
+            enbygg_plugin::Action::Fail { message } => return Err(message),
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// `enbygg plugins`: what is built in, and how to configure it.
@@ -363,6 +428,11 @@ struct Args {
 enum Command {
     Plugins,
     PlcKey(String),
+    /// `enbygg list <plugin> [key=value …]`.
+    List {
+        plugin: String,
+        settings: Vec<(String, String)>,
+    },
 }
 
 const USAGE: &str = "\
@@ -371,6 +441,10 @@ enbygg: a minimal Home Assistant core
 Usage: enbygg [options]
        enbygg plugins   List the built-in plugins and their settings
        enbygg plc-key ID   Print the key to give the PLC node ID
+       enbygg list PLUGIN [KEY=VALUE ...]
+                        Show what a plugin can reach (e.g. an Ngenic account's Tune systems
+                        and nodes), using its [[plugin]] section in enbygg.toml; KEY=VALUE
+                        overrides a setting
 
 Options:
   --config DIR     Configuration directory (default: ./config)
@@ -417,6 +491,20 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Option<Args>, Stri
             }
             "plugins" => args.command = Some(Command::Plugins),
             "plc-key" => args.command = Some(Command::PlcKey(value("plc-key")?)),
+            "list" => {
+                args.command = Some(Command::List {
+                    plugin: value("list")?,
+                    settings: Vec::new(),
+                })
+            }
+            other if !other.starts_with('-') && other.contains('=') => {
+                let Some(Command::List { settings, .. }) = &mut args.command else {
+                    return Err(format!("unknown option: {other}\n\n{USAGE}"));
+                };
+                if let Some((k, v)) = other.split_once('=') {
+                    settings.push((k.trim().to_string(), v.trim().to_string()));
+                }
+            }
             other => return Err(format!("unknown option: {other}\n\n{USAGE}")),
         }
     }
@@ -700,6 +788,10 @@ fn main() -> ExitCode {
             Ok(())
         }
         Some(Command::PlcKey(node)) => print_plc_key(&args.config_dir, &node),
+        Some(Command::List {
+            ref plugin,
+            ref settings,
+        }) => runtime.block_on(list(&args.config_dir, plugin, settings)),
         None => runtime.block_on(run(args)),
     };
     match result {
@@ -732,6 +824,18 @@ mod tests {
         assert!(args(&["--config"]).is_err());
         let a = args(&["plugins"]).unwrap().unwrap();
         assert_eq!(a.command, Some(Command::Plugins));
+        let a = args(&["--config", "/c", "list", "ngenic", "tunes=a,b"])
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            a.command,
+            Some(Command::List {
+                plugin: "ngenic".into(),
+                settings: vec![("tunes".into(), "a,b".into())]
+            })
+        );
+        assert!(args(&["list"]).is_err());
+        assert!(args(&["tunes=a"]).is_err());
     }
 
     #[test]
@@ -789,5 +893,16 @@ mod tests {
         std::fs::write(dir.path().join(CONFIG_FILE), "[http]\nport = \"x\"\n").unwrap();
         let err = load_config(dir.path()).unwrap_err();
         assert!(err.contains(CONFIG_FILE), "{err}");
+    }
+
+    #[cfg(feature = "ngenic")]
+    #[tokio::test]
+    async fn list_reports_a_config_it_cannot_read() {
+        // Not missing but unreadable (here: a directory): say so, not "set `token`".
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(CONFIG_FILE)).unwrap();
+        let err = list(dir.path(), "ngenic", &[]).await.unwrap_err();
+        assert!(err.contains(CONFIG_FILE), "{err}");
+        assert!(!err.contains("token"), "{err}");
     }
 }

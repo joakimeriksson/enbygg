@@ -25,6 +25,7 @@ host = "192.168.1.30"
 | Tasmota, ESPHome over MQTT, MQTT bridges | `mqtt` | [MQTT devices](mqtt.md) |
 | An electricity meter with a P1 or HAN port | `p1` | [P1 and HAN meters](p1.md) |
 | Ventilation, heat pumps, inverters with Modbus | `modbus` | [Modbus](modbus.md) |
+| Ngenic Tune thermostats, Ngenic Track meters | `ngenic` | [Ngenic Tune and Track](ngenic.md) |
 | Notifications on your phone | `ntfy` | [Phone notifications](ntfy.md) |
 | A device nobody wrote a plugin for | your own | [WebAssembly plugins](wasm.md) |
 
@@ -38,7 +39,8 @@ polls them itself.
 - **Pairing is once.** A hub that needs a button pressed (DIRIGERA, Hue) asks in the log the
   first time. What it gives enbygg is saved in `config/.storage/enbygg.plugin.<id>`, readable by
   you only.
-- **Your network only.** A plugin can reach only the address in its section, and nothing else.
+- **Your network only.** A plugin can reach only the address in its section, and nothing else
+  (a cloud plugin such as Ngenic: only its service's address).
   enbygg checks every connection. A device's certificate is pinned the first time, so another
   machine can't pretend to be your hub later.
 - **Changes apply live.** Change a section and only that plugin restarts. Its entities keep their
@@ -50,7 +52,7 @@ polls them itself.
 
 ## What isn't supported yet
 
-Z-Wave, Matter, Thread, Bluetooth, Sonos, Chromecast, cloud services and most of what Home
-Assistant connects to. Devices that speak MQTT, Modbus or a local HTTP API are the easiest to
-add: see [Writing plugins](../../writing-plugins.md), or ask in
+Z-Wave, Matter, Thread, Bluetooth, Sonos, Chromecast, cloud services other than Ngenic, and most
+of what Home Assistant connects to. Devices that speak MQTT, Modbus or a local HTTP API are the
+easiest to add: see [Writing plugins](../../writing-plugins.md), or ask in
 [Getting help](../help.md).

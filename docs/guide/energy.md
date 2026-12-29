@@ -13,7 +13,8 @@ The first time you open it, it walks you through the setup. Change it later unde
 **Settings → Dashboards → Energy**:
 
 1. **Electricity grid:** a [P1 meter](plugins/p1.md)'s *Energy import* is the grid consumption,
-   and its *Energy export* what you return to the grid (from solar panels).
+   and its *Energy export* what you return to the grid (from solar panels). An
+   [Ngenic Track](plugins/ngenic.md) on the meter gives the same.
 2. **Individual devices:** plugs and meters with an energy sensor ([Shelly](plugins/shelly.md),
    DIRIGERA plugs, Zigbee plugs), to see what each one uses.
 3. **Price:** a fixed price per kWh, in the currency set in `[core] currency`.

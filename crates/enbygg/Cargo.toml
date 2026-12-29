@@ -7,7 +7,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [features]
-default = ["demo", "dirigera", "hue", "zigbee2mqtt", "mqtt", "p1", "modbus", "ntfy", "shelly", "broker", "plc-nodes", "wasm"]
+default = ["demo", "dirigera", "hue", "ngenic", "zigbee2mqtt", "mqtt", "p1", "modbus", "ntfy", "shelly", "broker", "plc-nodes", "wasm"]
 demo = ["dep:enbygg-demo"]
 # Built-in plugins.
 dirigera = ["dep:enbygg-plugin-dirigera"]
@@ -16,6 +16,7 @@ p1 = ["dep:enbygg-plugin-p1"]
 modbus = ["dep:enbygg-plugin-modbus"]
 ntfy = ["dep:enbygg-plugin-ntfy"]
 shelly = ["dep:enbygg-plugin-shelly"]
+ngenic = ["dep:enbygg-plugin-ngenic"]
 zigbee2mqtt = ["dep:enbygg-plugin-zigbee2mqtt"]
 mqtt = ["dep:enbygg-plugin-mqtt"]
 # The built-in MQTT broker, for Zigbee2MQTT and other MQTT devices.
@@ -33,6 +34,7 @@ enbygg-history.workspace = true
 enbygg-rules = { workspace = true, features = ["server"] }
 enbygg-rules-dsl.workspace = true
 enbygg-demo = { workspace = true, optional = true }
+enbygg-plugin.workspace = true
 enbygg-plugin-host = { workspace = true, default-features = false }
 enbygg-plugin-dirigera = { workspace = true, optional = true }
 enbygg-plugin-hue = { workspace = true, optional = true }
@@ -40,6 +42,7 @@ enbygg-plugin-p1 = { workspace = true, optional = true }
 enbygg-plugin-modbus = { workspace = true, optional = true }
 enbygg-plugin-ntfy = { workspace = true, optional = true }
 enbygg-plugin-shelly = { workspace = true, optional = true }
+enbygg-plugin-ngenic = { workspace = true, optional = true }
 enbygg-plugin-zigbee2mqtt = { workspace = true, optional = true }
 enbygg-plugin-mqtt = { workspace = true, optional = true }
 enbygg-mqtt-broker = { workspace = true, optional = true }

@@ -76,6 +76,7 @@ enabled = false        # once your own devices are in
 ```text
 enbygg [--config DIR] [--frontend DIR] [--port N] [--safe-mode] [--verbose]
 enbygg plugins          list the built-in plugins and their settings
+enbygg list PLUGIN      what a plugin can reach, to choose from (Ngenic: the account's Tune systems)
 enbygg plc-key ID       print the key for the PLC node ID
 ```
 

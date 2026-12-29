@@ -27,7 +27,7 @@ backups and troubleshooting. The same guide is built into enbygg, under **Docs**
   seconds. A mistake is refused with what's wrong, and the running setup stays.
 - **Devices** through plugins, built in or sandboxed as WebAssembly: IKEA DIRIGERA, Philips Hue,
   Zigbee2MQTT (with enbygg as the MQTT broker), Shelly, MQTT discovery, P1/HAN meters, Modbus,
-  ntfy notifications. [Devices and plugins](docs/guide/plugins/index.md).
+  Ngenic Tune and Track, ntfy notifications. [Devices and plugins](docs/guide/plugins/index.md).
 - **History** in a compressed store (about 2 bytes a reading) with averages as it ages and a
   size budget; Home Assistant's history and Energy pages work, and enbygg's Graphs page shows any
   sensor over a day or a year. [History and graphs](docs/guide/history.md).
@@ -77,6 +77,7 @@ password in the log (set `ENBYGG_ADMIN_PASSWORD` to choose it). Then follow
 | `plugins/mqtt` | Devices that announce themselves over MQTT (HA discovery) |
 | `plugins/modbus` | Modbus devices described by profiles (Systemair SAVE included) |
 | `plugins/shelly` | Shelly plugs, relays and meters over their local API, all generations |
+| `plugins/ngenic` | Ngenic Tune thermostats and Track meters through Ngenic's cloud API |
 | `plugins/ntfy` | Phone notifications through ntfy |
 
 ## Development
