@@ -24,7 +24,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use enbygg_core::bus::{EVENT_STATE_CHANGED, EventData};
+use enbygg_core::bus::{EVENT_ENTITY_REGISTRY_UPDATED, EVENT_STATE_CHANGED, EventData};
 use enbygg_core::{Hass, State};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -550,6 +550,29 @@ impl History {
             .collect()
     }
 
+    /// An entity got a new id: its history goes with it. History that a deleted entity left
+    /// under the new id stays on disk under `<new id>~<time>`, out of the way.
+    pub fn rename(&self, old: &str, new: &str) {
+        let mut inner = self.inner.lock();
+        let Some(id) = inner.by_entity.remove(old) else {
+            return;
+        };
+        if let Some(prev) = inner.by_entity.remove(new) {
+            let retired = format!("{new}~{}", now_ms());
+            if let Some(s) = inner.series.get_mut(prev as usize) {
+                s.meta.entity_id = retired.clone();
+            }
+            inner.by_entity.insert(retired, prev);
+        }
+        let rule = self.config.rule(new);
+        if let Some(s) = inner.series.get_mut(id as usize) {
+            s.meta.entity_id = new.to_string();
+            s.rule = rule;
+        }
+        inner.by_entity.insert(new.to_string(), id);
+        inner.meta_dirty = true;
+    }
+
     pub fn meta(&self, entity_id: &str) -> Option<Meta> {
         let inner = self.inner.lock();
         let id = inner.by_entity.get(entity_id)?;
@@ -768,6 +791,17 @@ pub fn start(hass: &Hass, config_dir: &Path, config: HistoryConfig) -> Option<Ar
             tokio::select! {
                 ev = events.recv() => {
                     let Some(ev) = ev else { break };
+                    if &*ev.event_type == EVENT_ENTITY_REGISTRY_UPDATED {
+                        if let EventData::Json(d) = &ev.data
+                            && let (Some(old), Some(new)) = (
+                                d.get("old_entity_id").and_then(|v| v.as_str()),
+                                d.get("entity_id").and_then(|v| v.as_str()),
+                            )
+                        {
+                            rec.rename(old, new);
+                        }
+                        continue;
+                    }
                     if &*ev.event_type != EVENT_STATE_CHANGED {
                         continue;
                     }

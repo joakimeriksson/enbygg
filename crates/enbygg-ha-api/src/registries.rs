@@ -127,14 +127,9 @@ pub fn command(hass: &Hass, kind: &str, msg: &Map<String, Value>, is_admin: bool
             Ok(Value::Object(out))
         }
         "config/entity_registry/update" => admin(&|| {
-            let entity_id = required(msg, "entity_id")?;
-            if msg.contains_key("new_entity_id")
-                && msg.get("new_entity_id").and_then(Value::as_str) != Some(entity_id)
-            {
-                return Err((
-                    "not_supported",
-                    "enbygg can't change an entity id yet".into(),
-                ));
+            let mut entity_id = required(msg, "entity_id")?.to_string();
+            if hass.entities().get(&entity_id).is_none() {
+                return Err(("not_found", "Entity not found".into()));
             }
             if let Some(Some(area)) = opt_str(msg, "area_id")?
                 && hass.areas().get(&area).is_none()
@@ -149,8 +144,17 @@ pub fn command(hass: &Hass, kind: &str, msg: &Map<String, Value>, is_admin: bool
                 disabled: by_user(msg, "disabled_by")?,
                 hidden: by_user(msg, "hidden_by")?,
             };
+            if let Some(new) = opt_str(msg, "new_entity_id")?.flatten()
+                && new != entity_id
+            {
+                hass.rename_entity(&entity_id, &new).map_err(|e| match e {
+                    enbygg_core::RenameError::NotFound => ("not_found", e.to_string()),
+                    _ => ("invalid_info", e.to_string()),
+                })?;
+                entity_id = new;
+            }
             let (entry, restart) = hass
-                .update_entity(entity_id, patch)
+                .update_entity(&entity_id, patch)
                 .ok_or(("not_found", "Entity not found".into()))?;
             let mut r = json!({ "entity_entry": entry.to_extended_json() });
             if restart {
@@ -375,5 +379,50 @@ mod tests {
             false,
         );
         assert_eq!(denied.unwrap().unwrap_err().0, "unauthorized");
+    }
+
+    #[tokio::test]
+    async fn an_entity_can_be_renamed_with_other_changes_in_one_go() {
+        let hass = Hass::new(CoreConfig::default());
+        let run = |kind: &str, msg: Value| command(&hass, kind, &obj(msg), true).unwrap();
+        let h = EntityHandle::register(&hass, "sensor", EntityInfo::new("test", "t").name("T"))
+            .unwrap();
+        h.write("4", Default::default());
+        EntityHandle::register(&hass, "sensor", EntityInfo::new("test", "u").name("U")).unwrap();
+
+        let r = run(
+            "config/entity_registry/update",
+            json!({"entity_id": "sensor.t", "new_entity_id": "sensor.outdoor", "name": "Outdoor"}),
+        )
+        .unwrap();
+        assert_eq!(r["entity_entry"]["entity_id"], "sensor.outdoor");
+        assert_eq!(r["entity_entry"]["name"], "Outdoor");
+        let s = hass.states().get("sensor.outdoor").unwrap();
+        assert_eq!(s.state, "4");
+        assert_eq!(s.attributes["friendly_name"], "Outdoor");
+        // The integration writes go to the new id.
+        h.write("5", Default::default());
+        assert_eq!(hass.states().get("sensor.outdoor").unwrap().state, "5");
+
+        // An id in use, another domain, or a bad field: refused, and nothing changes.
+        for msg in [
+            json!({"entity_id": "sensor.outdoor", "new_entity_id": "sensor.u"}),
+            json!({"entity_id": "sensor.outdoor", "new_entity_id": "light.outdoor"}),
+            json!({"entity_id": "sensor.outdoor", "new_entity_id": "sensor.x", "icon": 5}),
+        ] {
+            let err = run("config/entity_registry/update", msg).unwrap_err();
+            assert!(
+                ["invalid_info", "invalid_format"].contains(&err.0),
+                "{err:?}"
+            );
+        }
+        assert!(hass.entities().get("sensor.outdoor").is_some());
+        assert!(hass.entities().get("sensor.x").is_none());
+        let missing = run(
+            "config/entity_registry/update",
+            json!({"entity_id": "sensor.nope", "new_entity_id": "sensor.y"}),
+        )
+        .unwrap_err();
+        assert_eq!(missing.0, "not_found");
     }
 }

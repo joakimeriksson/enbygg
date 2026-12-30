@@ -112,6 +112,15 @@ pub fn setup(hass: &Hass) {
             }),
         );
     }
+    let h = hass.clone();
+    hass.on_entity_renamed(move |old, new| {
+        h.extension::<Component>().rename(old, new);
+        let options = h.extension::<Options>();
+        let mut o = options.0.lock();
+        if let Some(v) = o.remove(old) {
+            o.insert(new.to_string(), v);
+        }
+    });
     hass.mark_loaded(DOMAIN);
 }
 

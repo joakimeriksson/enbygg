@@ -94,6 +94,10 @@ Where to put something:
   you add a component or a setting, add a test that changes it live. If something truly can't
   change live yet, say so in its docs and in the log ("`http.port` applies at the next start"),
   and treat that as a gap, not as how it works.
+- **Entity ids can change while the server runs.** The user can rename any entity. Ask the
+  handle for its id (`EntityHandle::entity_id()`) when you need it instead of keeping a copy.
+  If you must keep ids in a map, update it from `Hass::on_entity_renamed`, and add a test that
+  renames one.
 - **Don't copy Home Assistant's bad parts.** Speak its API so its frontend and apps work, but
   leave out what makes it hard to use (Jinja templates, YAML automations). Build what its users ask
   for and never get.

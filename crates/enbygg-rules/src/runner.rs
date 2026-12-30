@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use enbygg_core::bus::{EVENT_STATE_CHANGED, EventData};
+use enbygg_core::bus::{EVENT_ENTITY_REGISTRY_UPDATED, EVENT_STATE_CHANGED, EventData};
 use enbygg_core::entity::{EntityHandle, EntityInfo};
 use enbygg_core::service::{SupportsResponse, handler, target_entity_ids};
 use enbygg_core::{Context, Hass, ServiceError};
@@ -133,6 +133,14 @@ pub fn start(hass: &Hass, config: RulesConfig) {
     let (tx, rx) = mpsc::unbounded_channel();
     let keys: Keys = Arc::default();
     register_services(hass, &tx, &keys);
+    // A renamed `automation.*` entity still turns its program on and off.
+    let k = keys.clone();
+    hass.on_entity_renamed(move |old, new| {
+        let mut map = k.lock();
+        if let Some(key) = map.remove(old) {
+            map.insert(new.to_string(), key);
+        }
+    });
     hass.mark_loaded("automation");
     hass.mark_loaded("rules");
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
@@ -418,6 +426,23 @@ impl Runner {
     fn on_event(&mut self, ev: &enbygg_core::Event) -> bool {
         if &*ev.event_type == "plc_node_program" {
             self.node_answered(ev);
+            return false;
+        }
+        if &*ev.event_type == EVENT_ENTITY_REGISTRY_UPDATED {
+            if let EventData::Json(d) = &ev.data
+                && let (Some(old), Some(new)) = (
+                    d.get("old_entity_id").and_then(Json::as_str),
+                    d.get("entity_id").and_then(Json::as_str),
+                )
+                && self.engine.uses_entity(old)
+            {
+                let msg = format!(
+                    "{old} is now called {new}: change it in the rules that use it, which see \
+                     no {old} any more"
+                );
+                tracing::warn!("rules: {msg}");
+                log(&self.log, "rules", "error", msg);
+            }
             return false;
         }
         if &*ev.event_type != EVENT_STATE_CHANGED {

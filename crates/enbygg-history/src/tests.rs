@@ -419,3 +419,44 @@ fn graph_holds_the_last_value_to_the_end() {
         .unwrap();
     assert_eq!(g.points.len(), 1, "{:?}", g.points);
 }
+
+#[test]
+fn a_renamed_entity_keeps_its_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = History::open_at(dir.path(), cfg(), T0).unwrap();
+    // An entity that was deleted left history under the id the user now wants.
+    h.record(&state("sensor.outdoor", "1", T0, json!({})));
+    for i in 0..10 {
+        temp(&h, 20.0 + f64::from(i), T0 + i64::from(i) * 60_000);
+    }
+    h.rename("sensor.attic_temperature", "sensor.outdoor");
+    // New readings continue the same series.
+    h.record(&state(
+        "sensor.outdoor",
+        "31",
+        T0 + 20 * MINUTE,
+        json!({"unit_of_measurement": "°C"}),
+    ));
+    h.flush_at(T0 + HOUR);
+    let ids = vec!["sensor.outdoor".to_string()];
+    let got = h.history(&ids, T0 - 1, T0 + HOUR, true, true);
+    assert_eq!(got[0].samples.len(), 11);
+    assert_eq!(got[0].samples[0].val, Val::Num(20.0));
+    assert!(h.meta("sensor.attic_temperature").is_none());
+    // The deleted entity's history is out of the way, not mixed in.
+    let retired: Vec<_> = h
+        .entities()
+        .into_iter()
+        .filter(|m| m.entity_id.starts_with("sensor.outdoor~"))
+        .collect();
+    assert_eq!(retired.len(), 1);
+
+    // The rename survives a restart.
+    drop(h);
+    let h = History::open_at(dir.path(), cfg(), T0 + HOUR).unwrap();
+    let again = h.history(&ids, T0 - 1, T0 + HOUR, true, true);
+    assert_eq!(again[0].samples.len(), 11);
+    // Renaming something with no history does nothing.
+    h.rename("sensor.never_recorded", "sensor.y");
+    assert!(h.meta("sensor.y").is_none());
+}

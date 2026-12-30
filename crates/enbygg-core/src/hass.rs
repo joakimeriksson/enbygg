@@ -18,6 +18,7 @@ use crate::bus::{
 use crate::config::CoreConfig;
 use crate::context::Context;
 use crate::devices::{Device, DeviceInfo, DevicePatch, DeviceRegistry};
+use crate::entity_id::EntityId;
 use crate::registry::{EntityEntry, EntityPatch, EntityRegistry};
 use crate::service::{
     Handler, Service, ServiceCall, ServiceData, ServiceError, ServiceRegistry, ServiceResult,
@@ -30,6 +31,29 @@ use crate::storage::Store;
 /// Cheap to clone; all clones share one kernel.
 #[derive(Clone)]
 pub struct Hass(Arc<Inner>);
+
+/// Why [`Hass::rename_entity`] refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RenameError {
+    NotFound,
+    /// Not a valid entity id.
+    Invalid,
+    /// The new id must keep this domain.
+    OtherDomain(String),
+    /// Another entity has the new id.
+    Taken,
+}
+
+impl std::fmt::Display for RenameError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotFound => f.write_str("Entity not found"),
+            Self::Invalid => f.write_str("Invalid entity ID"),
+            Self::OtherDomain(d) => write!(f, "The new ID must start with {d}."),
+            Self::Taken => f.write_str("Entity with this ID is already registered"),
+        }
+    }
+}
 
 struct Inner {
     bus: EventBus,
@@ -253,6 +277,72 @@ impl Hass {
 
     /// Remove a registry entry the user deleted. Refused while an integration provides the
     /// entity (it would come back at once).
+    /// Give an entity a new id, as the user asked. Its handles, its state, its commands and
+    /// its history follow; rules and dashboards that name the old id don't.
+    pub fn rename_entity(
+        &self,
+        entity_id: &str,
+        new_entity_id: &str,
+    ) -> Result<EntityEntry, RenameError> {
+        let entry = self
+            .entities()
+            .get(entity_id)
+            .ok_or(RenameError::NotFound)?;
+        let new = EntityId::parse(new_entity_id).map_err(|_| RenameError::Invalid)?;
+        if new.as_str() == entity_id {
+            return Ok(entry);
+        }
+        if new.domain() != entry.domain() {
+            return Err(RenameError::OtherDomain(entry.domain().to_string()));
+        }
+        let restored =
+            |s: &crate::state::State| s.attributes.get("restored") == Some(&Value::Bool(true));
+        if self.entities().contains(new.as_str())
+            || self
+                .states()
+                .get(new.as_str())
+                .is_some_and(|s| !restored(&s))
+        {
+            return Err(RenameError::Taken);
+        }
+        let entry = self
+            .0
+            .entities
+            .rename(entity_id, &new)
+            .ok_or(RenameError::Taken)?;
+        // Listeners (history, the frontend) learn of the rename before the state moves.
+        self.fire_registry(
+            EVENT_ENTITY_REGISTRY_UPDATED,
+            json!({
+                "action": "update",
+                "entity_id": new.as_str(),
+                "old_entity_id": entity_id,
+                "changes": {"entity_id": entity_id},
+            }),
+        );
+        crate::entity::retarget(self, entity_id, &new);
+        let old_state = self.states().get(entity_id);
+        self.states().remove(entity_id, Context::default());
+        // A handle may have written under the new id already; that state is newer.
+        let taken = self
+            .states()
+            .get(new.as_str())
+            .is_some_and(|s| !restored(&s));
+        if let Some(s) = old_state
+            && !taken
+        {
+            let _ = self.states().set(
+                new.clone(),
+                &s.state,
+                s.attributes.as_ref().clone(),
+                false,
+                Context::default(),
+            );
+        }
+        tracing::info!("{entity_id} is now {new}");
+        Ok(entry)
+    }
+
     pub fn remove_entity(&self, entity_id: &str) -> Result<EntityEntry, &'static str> {
         let entry = self.entities().get(entity_id).ok_or("Entity not found")?;
         if let Some(s) = self.states().get(entity_id)
