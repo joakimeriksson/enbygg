@@ -85,9 +85,10 @@ itself used about 200 to 320 MiB in the other projects' tests.
 | `enbygg-rules-wasm` | The same engine in the browser, for the playground | done |
 | `enbygg-plugin` | Plugin SDK: events in, requests out, no I/O of its own | done |
 | `enbygg-plugin-host` | Runs plugins natively or in WebAssembly, does their networking | done |
-| `plugins/*` | P1 meters, DIRIGERA, Hue, Zigbee2MQTT, MQTT devices, Modbus, Shelly, ntfy | done |
+| `plugins/*` | P1 meters, DIRIGERA, Hue, Zigbee2MQTT, MQTT devices, Modbus, Shelly, Z-Wave, ntfy | done |
 | `enbygg-mqtt`, `enbygg-mqtt-broker` | MQTT packets without I/O, and a built-in broker | done |
 | `enbygg-modbus` | Modbus frames without I/O or `std`; also builds for ESP32 firmware | done |
+| `enbygg-zwave` | Z-Wave Serial API frames and command classes without I/O | done |
 | process plugins | Plugins as separate programs (Python, Node), same events and actions | planned |
 | ESPHome, Matter | Native protocol support | planned |
 

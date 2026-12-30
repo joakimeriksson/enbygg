@@ -62,6 +62,10 @@ pub struct Manifest {
     /// anything: `"{host}:8443"`, `"{host}:{port=1883}"`.
     #[serde(default)]
     pub network: Vec<String>,
+    /// Serial ports it may open, as patterns filled from the config like `network`: `"{serial}"`
+    /// allows exactly the device the user put in `serial`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub serial: Vec<String>,
     /// Entity domains it may create (`light`, `sensor`, …). Empty means none.
     #[serde(default)]
     pub domains: Vec<String>,
@@ -82,6 +86,7 @@ impl Manifest {
             version: version.into(),
             description: String::new(),
             network: Vec::new(),
+            serial: Vec::new(),
             domains: Vec::new(),
             config: Vec::new(),
             services: Vec::new(),
@@ -95,6 +100,12 @@ impl Manifest {
 
     pub fn network(mut self, pattern: &str) -> Self {
         self.network.push(pattern.into());
+        self
+    }
+
+    /// A serial port the plugin may open with [`Ctx::serial`], e.g. `"{serial}"`.
+    pub fn serial(mut self, pattern: &str) -> Self {
+        self.serial.push(pattern.into());
         self
     }
 
@@ -164,13 +175,13 @@ pub enum Event {
     Timer { id: u32 },
     /// The user (or a rule) commanded one of the plugin's entities.
     Command { entity: String, command: Command },
-    /// A connection opened by [`Ctx::connect`] or [`Ctx::websocket`] is up. `certificate` is the
+    /// A connection opened by [`Ctx::connect`], [`Ctx::serial`] or [`Ctx::websocket`] is up. `certificate` is the
     /// SHA-256 of the server's TLS certificate, hex, when TLS is used.
     Connected {
         conn: u32,
         certificate: Option<String>,
     },
-    /// Bytes arrived on a TCP connection.
+    /// Bytes arrived on a TCP connection or a serial port.
     Received {
         conn: u32,
         #[serde(with = "b64")]
@@ -392,6 +403,13 @@ pub enum Action {
         port: u16,
         tls: Option<Tls>,
     },
+    /// Open a serial port: 8 data bits, no parity, 1 stop bit, no flow control. Bytes flow as on
+    /// a TCP connection (`Send`, `Received`, `Closed`).
+    Serial {
+        conn: u32,
+        path: String,
+        baud: u32,
+    },
     Send {
         conn: u32,
         #[serde(with = "b64")]
@@ -545,6 +563,17 @@ impl Ctx {
             host: host.into(),
             port,
             tls,
+        });
+    }
+
+    /// Open a serial port (8N1, no flow control), allowed by the manifest's `serial` patterns. It
+    /// then works like a TCP connection: [`Event::Connected`], [`Ctx::send`],
+    /// [`Event::Received`], [`Event::Closed`].
+    pub fn serial(&mut self, conn: u32, path: &str, baud: u32) {
+        self.push(Action::Serial {
+            conn,
+            path: path.into(),
+            baud,
         });
     }
 

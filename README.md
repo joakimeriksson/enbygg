@@ -26,8 +26,8 @@ backups and troubleshooting. The same guide is built into enbygg, under **Docs**
 - **No restarts.** Edit `enbygg.toml`, a rule or a program, and only what changed restarts, within
   seconds. A mistake is refused with what's wrong, and the running setup stays.
 - **Devices** through plugins, built in or sandboxed as WebAssembly: IKEA DIRIGERA, Philips Hue,
-  Zigbee2MQTT (with enbygg as the MQTT broker), Shelly, MQTT discovery, P1/HAN meters, Modbus,
-  ntfy notifications. [Devices and plugins](docs/guide/plugins/index.md).
+  Zigbee2MQTT (with enbygg as the MQTT broker), Z-Wave (its own implementation, no Z-Wave JS),
+  Shelly, MQTT discovery, P1/HAN meters, Modbus, ntfy notifications. [Devices and plugins](docs/guide/plugins/index.md).
 - **History** in a compressed store (about 2 bytes a reading) with averages as it ages and a
   size budget; Home Assistant's history and Energy pages work, and enbygg's Graphs page shows any
   sensor over a day or a year. [History and graphs](docs/guide/history.md).
@@ -65,10 +65,11 @@ password in the log (set `ENBYGG_ADMIN_PASSWORD` to choose it). Then follow
 | `crates/enbygg-plc-nodes` | enbygg's side of its PLC nodes: finds them over MQTT, deploys, forwards states and calls; a simulated node to try it |
 | `crates/enbygg-rules-wasm` | The rules engine for the browser: the docs site's playground |
 | `crates/enbygg-plugin` | Plugin SDK: events, actions, entity types, test harness, WebAssembly export |
-| `crates/enbygg-plugin-host` | Runs plugins natively or in wasmi; network with manifest checks and pinned TLS; supervision |
+| `crates/enbygg-plugin-host` | Runs plugins natively or in wasmi; network and serial ports with manifest checks, pinned TLS; supervision |
 | `crates/enbygg-mqtt` | MQTT 3.1.1 packets and topic filters, no I/O (shared by broker and plugins) |
 | `crates/enbygg-mqtt-broker` | The built-in MQTT broker |
 | `crates/enbygg-modbus` | Modbus RTU and TCP frames, no I/O or `std` (also for ESP32 firmware) |
+| `crates/enbygg-zwave` | Z-Wave Serial API frames and command classes, no I/O |
 | `crates/enbygg-demo` | Demo lights, switch, sensors, person and `notify.phone`; the reference integration |
 | `plugins/p1` | P1/HAN electricity meters (DSMR telegrams over TCP) |
 | `plugins/dirigera` | IKEA DIRIGERA hub: pairing, devices, live events |
@@ -77,6 +78,7 @@ password in the log (set `ENBYGG_ADMIN_PASSWORD` to choose it). Then follow
 | `plugins/mqtt` | Devices that announce themselves over MQTT (HA discovery) |
 | `plugins/modbus` | Modbus devices described by profiles (Systemair SAVE included) |
 | `plugins/shelly` | Shelly plugs, relays and meters over their local API, all generations |
+| `plugins/zwave` | Z-Wave devices through a USB stick: interview, lifeline, sleeping devices, pairing |
 | `plugins/ntfy` | Phone notifications through ntfy |
 
 ## Development

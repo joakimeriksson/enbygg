@@ -1,0 +1,12 @@
+[package]
+name = "enbygg-zwave"
+description = "Z-Wave without I/O: Serial API frames and functions, and command classes, for enbygg's Z-Wave plugin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

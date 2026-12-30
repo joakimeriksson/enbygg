@@ -90,6 +90,7 @@ Python integrations in-process.
 | `enbygg-plugin` | Plugin SDK: events, actions, typed entities, test harness, WebAssembly export (§6) | done |
 | `enbygg-plugin-host` | Runs plugins natively or in wasmi; manifest-checked network, pinned TLS, supervision (§6) | done |
 | `plugins/p1`, `plugins/dirigera`, `plugins/hue`, `plugins/shelly`, `plugins/mqtt`, `plugins/ntfy` | Plugins: P1/HAN meters, IKEA DIRIGERA, Philips Hue, Shelly, MQTT discovery devices, ntfy notifications (§6) | done |
+| `plugins/zwave`, `enbygg-zwave` | Z-Wave through a USB stick: our own Serial API and command classes, without Z-Wave JS; the protocol crate has no I/O (§6) | done (no security yet) |
 | `plugins/modbus`, `enbygg-modbus` | Modbus devices from profiles, and the Modbus protocol without I/O or `std` (also for ESP32 firmware) (§6) | done |
 | `enbygg-ids` | Entity ids and slugs, shared by the kernel and the rules languages (so the languages build without the kernel) | done |
 | `enbygg-rules-wasm` | The rules engine for the browser (the docs site's playground) | done |
@@ -193,8 +194,8 @@ integrations, in four layers:
    rules, the UI and the API work for every device unchanged.
 2. **Generic bridges for self-describing protocols**, no per-device code:
    - **Zigbee2MQTT's own device list** (done): typed descriptions of every device, so no HA
-     discovery and no Jinja templates. Tasmota and Z-Wave JS get native plugins the same way,
-     through their own descriptions.
+     discovery and no Jinja templates. Tasmota gets a native plugin the same way, through its
+     own descriptions.
    - **HA MQTT discovery, read as data** (done, `plugins/mqtt`): for bridges and firmwares that
      only announce themselves that way (a ThermIQ heat pump bridge, OpenMQTTGateway, home-made
      scripts). There is still no template engine: a `value_template` that only points at a field
@@ -202,7 +203,14 @@ integrations, in four layers:
      anything more is skipped and named in the log. Sensors and binary sensors only; nothing is
      written to the devices.
    - **ESPHome** (devices list their own entities), **Matter** (standard device types).
-   - One plugin per ecosystem, not per device: Z-Wave JS, Shelly, Hue, DIRIGERA.
+   - One plugin per ecosystem, not per device: Z-Wave, Shelly, Hue, DIRIGERA.
+   - **Z-Wave without Z-Wave JS** (done, `plugins/zwave`): Z-Wave JS would bring Node.js, too big
+     for a BeagleBone-sized box. Z-Wave devices describe themselves (command classes in the node
+     information frame), so a Rust implementation of the stick's Serial API and the common
+     command classes (`enbygg-zwave`, no I/O) is enough for switches, dimmers, meters and
+     sensors. Devices are added and removed from enbygg through a select entity on the stick
+     (off, add a device, remove a device), without security. Security (S0, S2) and
+     configuration come later.
 3. **Devices described as config, not code**: Modbus profiles (done, below): "these registers,
    this scaling, these names", shareable as files. Next: the same for HTTP JSON and MQTT topics.
 4. **Plugins with code** for vendor APIs, cloud services and anything needing logic.
@@ -239,6 +247,10 @@ The host (`enbygg-plugin-host`) owns everything with side effects:
 - **Network on a leash.** Each connection or request is checked against the manifest's
   `host:port` patterns, with `{key}` filled from the instance config (`"{host}:{port}"`,
   `"{host}:23"`). Anything else is refused with `not_permitted`, and logged.
+- **Serial ports the same way.** `ctx.serial(conn, path, baud)` opens a serial port (raw, 8N1)
+  as a connection: the same `Connected`, `Received` and `Closed` events as TCP. Only paths the
+  manifest's `serial` patterns name are allowed (`"{serial}"`: the one in the instance's config).
+  Unix only; a plugin offers TCP too, for a stick behind ser2net.
 - **TLS pinned on first use.** LAN devices have self-signed certificates. A plugin passes the
   SHA-256 it pinned, or none to accept once and be told the fingerprint. A mismatch is a
   `certificate_mismatch` error, never a silent accept. Public CAs are not supported yet.

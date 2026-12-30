@@ -35,6 +35,7 @@ pub const NAV: &[(&str, &[(&str, &str)])] = &[
             ("IKEA DIRIGERA", "guide/plugins/dirigera"),
             ("Philips Hue", "guide/plugins/hue"),
             ("Zigbee2MQTT", "guide/plugins/zigbee2mqtt"),
+            ("Z-Wave", "guide/plugins/zwave"),
             ("Shelly", "guide/plugins/shelly"),
             ("MQTT devices", "guide/plugins/mqtt"),
             ("P1 electricity meter", "guide/plugins/p1"),
@@ -277,12 +278,14 @@ pub fn for_ha(path: &str) -> String {
     } else if let Some(rest) = p.strip_prefix("integrations/") {
         let domain = rest.split('/').next().unwrap_or_default();
         match domain {
-            "dirigera" | "hue" | "shelly" | "mqtt" | "p1" | "modbus" | "ntfy" | "zigbee2mqtt" => {
+            "dirigera" | "hue" | "shelly" | "mqtt" | "p1" | "modbus" | "ntfy" | "zigbee2mqtt"
+            | "zwave" => {
                 return format!("/docs/guide/plugins/{domain}");
             }
             "dsmr" | "dsmr_reader" | "p1_monitor" => "guide/plugins/p1",
             "ikea_dirigera" | "tradfri" => "guide/plugins/dirigera",
             "notify" => "guide/plugins/ntfy",
+            "zwave_js" | "zwave_me" => "guide/plugins/zwave",
             _ => "guide/plugins/index",
         }
     } else {

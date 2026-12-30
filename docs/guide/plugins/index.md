@@ -21,6 +21,7 @@ host = "192.168.1.30"
 | IKEA DIRIGERA hub (IKEA lights, plugs, sensors) | `dirigera` | [IKEA DIRIGERA](dirigera.md) |
 | Philips Hue Bridge | `hue` | [Philips Hue](hue.md) |
 | Zigbee devices on a USB stick | `zigbee2mqtt` | [Zigbee2MQTT](zigbee2mqtt.md) |
+| Z-Wave devices on a USB stick | `zwave` | [Z-Wave](zwave.md) |
 | Shelly plugs, relays, energy meters | `shelly` | [Shelly](shelly.md) |
 | Tasmota, ESPHome over MQTT, MQTT bridges | `mqtt` | [MQTT devices](mqtt.md) |
 | An electricity meter with a P1 or HAN port | `p1` | [P1 and HAN meters](p1.md) |
@@ -50,7 +51,7 @@ polls them itself.
 
 ## What isn't supported yet
 
-Z-Wave, Matter, Thread, Bluetooth, Sonos, Chromecast, cloud services and most of what Home
-Assistant connects to. Devices that speak MQTT, Modbus or a local HTTP API are the easiest to
+Matter, Thread, Bluetooth, Sonos, Chromecast, cloud services and most of what Home Assistant
+connects to. Devices that speak MQTT, Modbus or a local HTTP API are the easiest to
 add: see [Writing plugins](../../writing-plugins.md), or ask in
 [Getting help](../help.md).

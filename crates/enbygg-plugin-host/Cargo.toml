@@ -32,6 +32,10 @@ webpki-roots = "1"
 tracing.workspace = true
 wasmi = { version = "2", optional = true }
 
+[target.'cfg(unix)'.dependencies]
+# Serial ports: open, termios. Already in the build (through tempfile), and without `unsafe`.
+rustix = { version = "1", default-features = false, features = ["std", "fs", "termios"] }
+
 [dev-dependencies]
 axum.workspace = true
 enbygg-mqtt.workspace = true
@@ -50,3 +54,7 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["ring",
 
 [lints]
 workspace = true
+
+[target.'cfg(unix)'.dev-dependencies]
+# Pseudo-terminals stand in for a serial device in the tests.
+rustix = { version = "1", default-features = false, features = ["std", "fs", "termios", "pty"] }

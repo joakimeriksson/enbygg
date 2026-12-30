@@ -45,8 +45,8 @@ architecture check enforces it.
 | Services | `enbygg-history`, `enbygg-rules` (its `server` feature), `enbygg-plugin-host`, `enbygg-demo`, `enbygg-plc-nodes` | core; the host also the plugin SDK; plc-nodes also rules, `enbygg-mqtt` and `enbygg-plc-node` |
 | Kernel | `enbygg-core` | `enbygg-ids` |
 | Languages | `enbygg-rules` (without `server`), `enbygg-rules-dsl`, `enbygg-rules-wasm`, `enbygg-plc-node` | each other, `enbygg-ids` |
-| Plugins | `plugins/*` | `enbygg-plugin`, `enbygg-mqtt`, `enbygg-modbus` |
-| Pure | `enbygg-plugin`, `enbygg-mqtt`, `enbygg-modbus`, `enbygg-ids` | nothing in enbygg |
+| Plugins | `plugins/*` | `enbygg-plugin`, `enbygg-mqtt`, `enbygg-modbus`, `enbygg-zwave` |
+| Pure | `enbygg-plugin`, `enbygg-mqtt`, `enbygg-modbus`, `enbygg-zwave`, `enbygg-ids` | nothing in enbygg |
 | Network | `enbygg-mqtt-broker` | `enbygg-mqtt` |
 
 Where to put something:

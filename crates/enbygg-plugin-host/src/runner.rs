@@ -28,8 +28,8 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::AbortHandle;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 
-use crate::net;
 use crate::runtime::{Factory, Instance};
+use crate::{net, serial};
 
 const QUEUE: usize = 256;
 const RESTART_MIN: Duration = Duration::from_secs(5);
@@ -130,6 +130,8 @@ pub(crate) struct Runner {
     entity_tx: Arc<Mutex<mpsc::Sender<Msg>>>,
     generation: u64,
     allowed: Vec<(String, String)>,
+    /// Serial ports the manifest allows, filled from the config.
+    serial_ports: Vec<String>,
     entities: HashMap<String, Ent>,
     /// What each entity was added as, to see a changed name, room or kind after a restart.
     descs: HashMap<String, EntityDesc>,
@@ -162,6 +164,11 @@ impl Runner {
         let (tx, rx) = mpsc::channel(QUEUE);
         let manifest = factory.manifest().clone();
         let allowed = allowed(&manifest, &config);
+        let serial_ports = manifest
+            .serial
+            .iter()
+            .filter_map(|p| fill(p, &config))
+            .collect();
         (
             Self {
                 hass,
@@ -174,6 +181,7 @@ impl Runner {
                 tx,
                 generation: 0,
                 allowed,
+                serial_ports,
                 entities: HashMap::new(),
                 descs: HashMap::new(),
                 claimed: HashSet::new(),
@@ -486,6 +494,7 @@ impl Runner {
                 port,
                 tls,
             } => self.connect(conn, host, port, tls),
+            Action::Serial { conn, path, baud } => self.serial(conn, path, baud),
             Action::WebSocket {
                 conn,
                 url,
@@ -582,7 +591,7 @@ impl Runner {
         }
         let send = self.event_sender();
         let check = self.permitted(&host, port);
-        let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Out>();
+        let (out_tx, out_rx) = mpsc::unbounded_channel::<Out>();
         let task = tokio::spawn(async move {
             if let Err(e) = check {
                 send(Event::Closed {
@@ -604,33 +613,53 @@ impl Runner {
                 }
             };
             send(Event::Connected { conn, certificate }).await;
-            let (mut rd, mut wr) = tokio::io::split(stream);
-            let mut buf = vec![0u8; 4096];
-            loop {
-                tokio::select! {
-                    n = rd.read(&mut buf) => match n {
-                        Ok(0) => {
-                            send(Event::Closed { conn, error: None }).await;
-                            return;
-                        }
-                        Ok(n) => send(Event::Received { conn, data: buf[..n].to_vec() }).await,
-                        Err(e) => {
-                            send(Event::Closed { conn, error: Some(net::err(ErrorKind::Io, e.to_string())) }).await;
-                            return;
-                        }
-                    },
-                    out = out_rx.recv() => match out {
-                        Some(Out::Bytes(b)) => {
-                            if let Err(e) = wr.write_all(&b).await {
-                                send(Event::Closed { conn, error: Some(net::err(ErrorKind::Io, e.to_string())) }).await;
-                                return;
-                            }
-                        }
-                        Some(Out::Text(_)) => {}
-                        None => return,
-                    },
+            pump(conn, stream, out_rx, send).await;
+        });
+        self.conns.insert(
+            conn,
+            Conn {
+                out: out_tx,
+                task: task.abort_handle(),
+            },
+        );
+    }
+
+    fn serial(&mut self, conn: u32, path: String, baud: u32) {
+        if let Some(old) = self.conns.remove(&conn) {
+            old.task.abort();
+        }
+        let send = self.event_sender();
+        let check = if self.serial_ports.contains(&path) {
+            Ok(())
+        } else {
+            tracing::warn!(
+                "{}: blocked opening the serial port {path}, which the plugin's manifest does not allow",
+                self.instance
+            );
+            Err(net::err(
+                ErrorKind::NotPermitted,
+                format!("the serial port {path} is not allowed by the plugin's manifest"),
+            ))
+        };
+        let (out_tx, out_rx) = mpsc::unbounded_channel::<Out>();
+        let task = tokio::spawn(async move {
+            let stream = match check.and_then(|()| serial::open(&path, baud)) {
+                Ok(s) => s,
+                Err(e) => {
+                    send(Event::Closed {
+                        conn,
+                        error: Some(e),
+                    })
+                    .await;
+                    return;
                 }
-            }
+            };
+            send(Event::Connected {
+                conn,
+                certificate: None,
+            })
+            .await;
+            pump(conn, stream, out_rx, send).await;
         });
         self.conns.insert(
             conn,
@@ -1085,39 +1114,79 @@ fn now_ms() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
+/// Carry bytes between a stream and the plugin until either side ends.
+async fn pump<F>(
+    conn: u32,
+    stream: Box<dyn net::Stream>,
+    mut out_rx: mpsc::UnboundedReceiver<Out>,
+    send: F,
+) where
+    F: Fn(Event) -> futures_util::future::BoxFuture<'static, ()>,
+{
+    let (mut rd, mut wr) = tokio::io::split(stream);
+    let mut buf = vec![0u8; 4096];
+    loop {
+        tokio::select! {
+            n = rd.read(&mut buf) => match n {
+                Ok(0) => {
+                    send(Event::Closed { conn, error: None }).await;
+                    return;
+                }
+                Ok(n) => send(Event::Received { conn, data: buf[..n].to_vec() }).await,
+                Err(e) => {
+                    send(Event::Closed { conn, error: Some(net::err(ErrorKind::Io, e.to_string())) }).await;
+                    return;
+                }
+            },
+            out = out_rx.recv() => match out {
+                Some(Out::Bytes(b)) => {
+                    if let Err(e) = wr.write_all(&b).await {
+                        send(Event::Closed { conn, error: Some(net::err(ErrorKind::Io, e.to_string())) }).await;
+                        return;
+                    }
+                }
+                Some(Out::Text(_)) => {}
+                None => return,
+            },
+        }
+    }
+}
+
 /// The manifest's `host:port` patterns with `{key}` filled in from the config. A pattern whose
 /// key is missing allows nothing, so a plugin with a default port lists it literally too
 /// (`"{host}:{port}"` and `"{host}:23"`).
 pub(crate) fn allowed(manifest: &Manifest, config: &Json) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    'patterns: for p in &manifest.network {
-        let mut filled = String::new();
-        let mut rest = p.as_str();
-        while let Some(open) = rest.find('{') {
-            filled.push_str(&rest[..open]);
-            let Some(close) = rest[open..].find('}') else {
-                continue 'patterns;
-            };
-            // `{key}` or `{key=default}`.
-            let (key, default) = match rest[open + 1..open + close].split_once('=') {
-                Some((k, d)) => (k, Some(d)),
-                None => (&rest[open + 1..open + close], None),
-            };
-            match enbygg_plugin::config_str(config, key) {
-                Some(v) => filled.push_str(&v),
-                None => match default {
-                    Some(d) => filled.push_str(d),
-                    None => continue 'patterns,
-                },
-            }
-            rest = &rest[open + close + 1..];
+    manifest
+        .network
+        .iter()
+        .filter_map(|p| fill(p, config))
+        .filter_map(|f| {
+            f.rsplit_once(':')
+                .map(|(h, p)| (h.to_string(), p.to_string()))
+        })
+        .collect()
+}
+
+/// A manifest pattern with `{key}` (or `{key=default}`) filled in from the config; `None` when a
+/// key without a default is missing.
+pub(crate) fn fill(pattern: &str, config: &Json) -> Option<String> {
+    let mut filled = String::new();
+    let mut rest = pattern;
+    while let Some(open) = rest.find('{') {
+        filled.push_str(&rest[..open]);
+        let close = rest[open..].find('}')?;
+        let (key, default) = match rest[open + 1..open + close].split_once('=') {
+            Some((k, d)) => (k, Some(d)),
+            None => (&rest[open + 1..open + close], None),
+        };
+        match enbygg_plugin::config_str(config, key) {
+            Some(v) => filled.push_str(&v),
+            None => filled.push_str(default?),
         }
-        filled.push_str(rest);
-        if let Some((h, port)) = filled.rsplit_once(':') {
-            out.push((h.to_string(), port.to_string()));
-        }
+        rest = &rest[open + close + 1..];
     }
-    out
+    filled.push_str(rest);
+    Some(filled)
 }
 
 /// What a light or switch of a plugin is to the core: commands go into the plugin's queue.
@@ -1221,6 +1290,20 @@ mod tests {
         assert_eq!(
             allowed(&m, &json!({"host": "broker.lan"})),
             [("broker.lan".into(), "1883".into())]
+        );
+    }
+
+    #[test]
+    fn serial_patterns_allow_exactly_the_configured_port() {
+        assert_eq!(
+            fill("{serial}", &json!({"serial": "/dev/ttyACM0"})).as_deref(),
+            Some("/dev/ttyACM0")
+        );
+        // Not configured: nothing is allowed.
+        assert_eq!(fill("{serial}", &json!({"host": "10.0.0.2"})), None);
+        assert_eq!(
+            fill("{serial=/dev/ttyUSB0}", &json!({})).as_deref(),
+            Some("/dev/ttyUSB0")
         );
     }
 }

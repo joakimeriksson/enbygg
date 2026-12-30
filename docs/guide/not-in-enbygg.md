@@ -35,7 +35,8 @@ These are wanted, and missing for now:
 - **Backups from the interface.** See [Backups and upgrades](backups.md) for doing it from the
   command line.
 - **Covers, locks, thermostats and colour** for lights, in the plugins that have them.
-- **Z-Wave, Matter, Thread, Bluetooth** and most of Home Assistant's integrations.
+- **Matter, Thread, Bluetooth** and most of Home Assistant's integrations. Z-Wave is
+  [supported](plugins/zwave.md), without security (S0, S2) for now.
 
 ## Not planned
 
