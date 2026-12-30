@@ -319,6 +319,15 @@ pub fn setup(hass: &Hass) {
             }),
         );
     }
+    let h = hass.clone();
+    hass.on_entity_renamed(move |old, new| {
+        h.extension::<Component>().rename(old, new);
+        let features = h.extension::<Features>();
+        let mut f = features.0.lock();
+        if let Some(v) = f.remove(old) {
+            f.insert(new.to_string(), v);
+        }
+    });
     hass.mark_loaded(DOMAIN);
 }
 
@@ -326,7 +335,8 @@ async fn handle_call(hass: &Hass, call: ServiceCall) -> ServiceResult {
     let component = hass.extension::<Component>();
     let features = hass.extension::<Features>();
     for (light, handle) in component.resolve(&call.data) {
-        let id = handle.entity_id().as_str();
+        let entity_id = handle.entity_id();
+        let id = entity_id.as_str();
         let current = hass.states().get(id);
         let f = features
             .0

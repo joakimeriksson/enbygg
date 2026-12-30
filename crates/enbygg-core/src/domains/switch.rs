@@ -80,6 +80,8 @@ pub fn setup(hass: &Hass) {
             }),
         );
     }
+    let h = hass.clone();
+    hass.on_entity_renamed(move |old, new| h.extension::<Component>().rename(old, new));
     hass.mark_loaded(DOMAIN);
 }
 

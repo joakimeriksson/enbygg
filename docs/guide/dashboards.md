@@ -27,6 +27,13 @@ pump. Each device has entities, the values and controls you see: `light.sofa_lam
 - **Settings → Devices & entities** lists them all. Search by name, room or plugin.
 - Click an entity for its value and history; the cog lets you rename it, change its icon or
   hide it.
+- The cog also changes the entity's id, say `sensor.ventilation_defrosting_2` to
+  `sensor.ventilation_defrosting`. It takes effect at once, without a restart:
+  - the device keeps working under the new id, including commands and a PLC node's registers;
+  - its history and graphs move with it.
+
+  Rules and dashboard cards that name the old id don't change by themselves. The rules page
+  and the log tell you when a rule still uses the old id, so you can change it there.
 - An entity whose plugin has stopped or not started yet shows as *unavailable* instead of
   disappearing, so dashboards and rules keep their place.
 

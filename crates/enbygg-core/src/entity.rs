@@ -1,8 +1,8 @@
 //! Entities: what an integration describes, the handle it publishes state through, and the
 //! per-domain component that routes service calls to entities.
 
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use parking_lot::{Mutex, RwLock};
@@ -78,7 +78,8 @@ pub struct EntityHandle(Arc<HandleInner>);
 
 struct HandleInner {
     hass: Hass,
-    entity_id: EntityId,
+    /// Changes when the user renames the entity ([`Hass::rename_entity`]).
+    entity_id: RwLock<EntityId>,
     info: EntityInfo,
     context: Mutex<Option<(Context, Instant)>>,
 }
@@ -131,16 +132,24 @@ impl EntityHandle {
                 states.get(id).is_some() || hass.entities().contains(id)
             })?,
         };
-        Ok(Self(Arc::new(HandleInner {
+        let handle = Self(Arc::new(HandleInner {
             hass: hass.clone(),
-            entity_id,
+            entity_id: RwLock::new(entity_id.clone()),
             info,
             context: Mutex::new(None),
-        })))
+        }));
+        let live = hass.extension::<LiveHandles>();
+        let mut live = live.0.lock();
+        let list = live.entry(entity_id).or_default();
+        list.retain(|w| w.strong_count() > 0);
+        list.push(Arc::downgrade(&handle.0));
+        drop(live);
+        Ok(handle)
     }
 
-    pub fn entity_id(&self) -> &EntityId {
-        &self.0.entity_id
+    /// The entity's id now: it follows a rename, so look it up again rather than keep it.
+    pub fn entity_id(&self) -> EntityId {
+        self.0.entity_id.read().clone()
     }
 
     pub fn hass(&self) -> &Hass {
@@ -212,7 +221,8 @@ impl EntityHandle {
     /// The integration removed the entity for good (e.g. MQTT discovery deleted it): drop its
     /// state and its registry entry. Domains also drop it from their component.
     pub fn remove(&self) {
-        let id = self.entity_id().as_str();
+        let entity_id = self.entity_id();
+        let id = entity_id.as_str();
         let hass = self.hass();
         hass.states().remove(id, Context::default());
         if hass.entities().remove(id).is_some() {
@@ -221,6 +231,43 @@ impl EntityHandle {
                 serde_json::json!({"action": "remove", "entity_id": id}),
             );
         }
+    }
+}
+
+/// Every handle given out, by entity id, so a rename can move them all.
+#[derive(Default)]
+struct LiveHandles(Mutex<HashMap<EntityId, Vec<Weak<HandleInner>>>>);
+
+/// What other parts of the server do when an entity is renamed: `(old id, new id)`.
+type RenameHook = Arc<dyn Fn(&str, &EntityId) + Send + Sync>;
+
+#[derive(Default)]
+pub(crate) struct RenameHooks(Mutex<Vec<RenameHook>>);
+
+/// Point every live handle of `old` at `new`, then tell the hooks.
+pub(crate) fn retarget(hass: &Hass, old: &str, new: &EntityId) {
+    let live = hass.extension::<LiveHandles>();
+    let moved = live.0.lock().remove(old).unwrap_or_default();
+    let moved: Vec<_> = moved.into_iter().filter(|w| w.strong_count() > 0).collect();
+    for w in &moved {
+        if let Some(h) = w.upgrade() {
+            *h.entity_id.write() = new.clone();
+        }
+    }
+    if !moved.is_empty() {
+        live.0.lock().entry(new.clone()).or_default().extend(moved);
+    }
+    let hooks: Vec<RenameHook> = hass.extension::<RenameHooks>().0.lock().clone();
+    for hook in hooks {
+        hook(old, new);
+    }
+}
+
+impl Hass {
+    /// Run `f(old id, new id)` whenever an entity is renamed, for code that keeps entity ids
+    /// in its own maps. It runs after the handles moved and before the state moves.
+    pub fn on_entity_renamed(&self, f: impl Fn(&str, &EntityId) + Send + Sync + 'static) {
+        self.extension::<RenameHooks>().0.lock().push(Arc::new(f));
     }
 }
 
@@ -242,7 +289,15 @@ impl<T: ?Sized> EntityComponent<T> {
     pub fn insert(&self, handle: EntityHandle, entity: Arc<T>) {
         self.entities
             .write()
-            .insert(handle.entity_id().clone(), (entity, handle));
+            .insert(handle.entity_id(), (entity, handle));
+    }
+
+    /// Move an entity to its new id after a rename.
+    pub fn rename(&self, old: &str, new: &EntityId) {
+        let mut map = self.entities.write();
+        if let Some(e) = map.remove(old) {
+            map.insert(new.clone(), e);
+        }
     }
 
     pub fn remove(&self, entity_id: &str) -> bool {

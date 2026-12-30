@@ -128,6 +128,15 @@ by `scripts/check-architecture.py` in CI.
   yet show as `unavailable` with `restored: true`, as in HA. Service calls expand `area_id` and
   `device_id` targets; rules resolve names with area words. They feed `config/entity_registry/*`,
   `config/device_registry/*` and `config/area_registry/*`.
+- **Renaming an entity id (done).** `Hass::rename_entity` moves the registry entry and the state
+  while the server runs. Every `EntityHandle` reads its id when it writes, and the kernel keeps
+  a weak list of live handles, so the integration that owns the entity needs no code for it.
+  Code that keeps entity ids in its own maps registers `Hass::on_entity_renamed`: the light,
+  switch, select and notify components (notify also moves its `notify.<name>` service), the rules
+  engine's `automation.*` entities, and PLC nodes, which send the node the new id. History
+  follows the `entity_registry_updated` event with `old_entity_id` and moves the entity's
+  series. Rules and dashboards that name the old id are not rewritten; the rules engine logs a
+  warning when a program still uses it.
 - **Extensions.** A type-keyed map, so optional components keep their own state without the kernel
   knowing about them. This avoids lean-home's one big `App` object.
 

@@ -11,7 +11,7 @@ use async_trait::async_trait;
 use serde_json::{Map, Value, json};
 
 use crate::entity::{EntityComponent, EntityHandle, EntityInfo};
-use crate::entity_id::InvalidEntityId;
+use crate::entity_id::{EntityId, InvalidEntityId};
 use crate::hass::Hass;
 use crate::service::{ServiceCall, ServiceError, ServiceResult, SupportsResponse, handler};
 use crate::state::Attributes;
@@ -48,10 +48,15 @@ pub fn add<N: Notify>(
         .insert(entity.clone(), notifier.clone() as Arc<dyn Notify>);
     // HA shows a notify entity as `unknown` until it has sent something.
     entity.write(crate::state::STATE_UNKNOWN, Attributes::new());
-    // The classic service named after the entity: `notify.phone`.
-    let name = entity.entity_id().object_id().to_string();
+    classic_service(hass, &entity.entity_id());
+    Ok(notifier)
+}
+
+/// The classic service named after the entity: `notify.phone`.
+fn classic_service(hass: &Hass, entity_id: &EntityId) {
+    let name = entity_id.object_id().to_string();
     if name != "send_message" {
-        let (h, id) = (hass.clone(), entity.entity_id().to_string());
+        let (h, id) = (hass.clone(), entity_id.to_string());
         hass.register_service(
             DOMAIN,
             &name,
@@ -71,7 +76,6 @@ pub fn add<N: Notify>(
             }),
         );
     }
-    Ok(notifier)
 }
 
 /// Forget a notifier added with [`add`], and its classic service.
@@ -117,6 +121,20 @@ pub fn setup(hass: &Hass) {
             }
         }),
     );
+    let h = hass.clone();
+    hass.on_entity_renamed(move |old, new| {
+        let component = h.extension::<Component>();
+        if component.get(old).is_none() {
+            return;
+        }
+        component.rename(old, new);
+        if let Some(name) = old.strip_prefix("notify.")
+            && name != "send_message"
+        {
+            h.services().remove(DOMAIN, name);
+        }
+        classic_service(&h, new);
+    });
     hass.mark_loaded(DOMAIN);
 }
 
@@ -236,5 +254,33 @@ mod tests {
 
         assert!(remove(&hass, "notify.phone"));
         assert!(!hass.services().has("notify", "phone"));
+    }
+
+    #[tokio::test]
+    async fn a_renamed_notifier_gets_the_classic_service_of_its_new_name() {
+        let hass = Hass::new(crate::config::CoreConfig::default());
+        let phone = add(
+            &hass,
+            EntityInfo::new("test", "phone").name("Phone"),
+            |_| Arc::new(Phone::default()),
+        )
+        .unwrap();
+        hass.rename_entity("notify.phone", "notify.my_phone")
+            .unwrap();
+        assert!(!hass.services().has("notify", "phone"));
+        assert!(hass.services().has("notify", "my_phone"));
+        let data = |v: Value| v.as_object().cloned().unwrap();
+        hass.call_service(
+            "notify",
+            "my_phone",
+            data(json!({"message": "Hi"})),
+            Context::default(),
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(phone.0.lock().len(), 1);
+        assert!(remove(&hass, "notify.my_phone"));
+        assert!(!hass.services().has("notify", "my_phone"));
     }
 }

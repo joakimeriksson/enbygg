@@ -213,6 +213,20 @@ pub fn start(hass: &Hass, config: PlcNodesConfig) -> Result<PlcNodes, String> {
     .collect();
     tokio::spawn(client::run(config.broker, filters, in_tx, out_rx));
     register_services(hass, &inner);
+    // Nodes are told the entity id of each register they poll; a renamed one is sent again.
+    let weak = Arc::downgrade(&inner);
+    hass.on_entity_renamed(move |old, new| {
+        let Some(shared) = weak.upgrade() else {
+            return;
+        };
+        let mut g = shared.lock();
+        if modbus::renamed(&mut g.buses, old, new.as_str()) {
+            let ids: Vec<String> = g.nodes.keys().cloned().collect();
+            for id in ids {
+                g.send_bus(&id);
+            }
+        }
+    });
     scan::register(hass, &inner);
     find::register(hass, &inner);
     firmware::register_settings(hass, &inner);

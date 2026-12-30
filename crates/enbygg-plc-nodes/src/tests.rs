@@ -1018,3 +1018,42 @@ async fn a_unit_that_answered_before_gives_its_models_entities_to_the_program_at
         &hass, &mut devs, "stamplc", &hello, &vtc
     ));
 }
+
+#[tokio::test]
+async fn a_renamed_register_reaches_the_node_under_its_new_id() {
+    let hass = Hass::new(CoreConfig::default());
+    let devices = crate::modbus::devices(&[json!({
+        "node": "StamPLC",
+        "name": "Ventilation",
+        "profile": "systemair-residential",
+    })])
+    .unwrap();
+    let hello = json!({"name": "StamPLC"});
+    let mut devs = crate::modbus::add_entities(&hass, &std::sync::Weak::new(), devices);
+    let (key, old) = devs[0]
+        .entity_ids
+        .iter()
+        .find(|(_, id)| id.starts_with("sensor."))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .unwrap();
+    let before = crate::modbus::bus_message(&devs.iter().collect::<Vec<_>>());
+    hass.rename_entity(&old, "sensor.renamed_register").unwrap();
+    assert!(crate::modbus::renamed(
+        &mut devs,
+        &old,
+        "sensor.renamed_register"
+    ));
+    assert_eq!(devs[0].entity_ids[&key], "sensor.renamed_register");
+    let after = crate::modbus::bus_message(&devs.iter().collect::<Vec<_>>());
+    assert_ne!(before["hash"], after["hash"]);
+    // The node's values land on the renamed entity.
+    let values = json!({"devices": {"ventilation": {"online": true, "values": {key.clone(): 7}}}});
+    crate::modbus::apply_values(&hass, &mut devs, "stamplc", &hello, &values);
+    assert!(hass.states().get("sensor.renamed_register").is_some());
+    assert!(hass.states().get(&old).is_none());
+    assert!(!crate::modbus::renamed(
+        &mut devs,
+        "sensor.not_ours",
+        "sensor.x"
+    ));
+}

@@ -777,6 +777,21 @@ pub(crate) fn on_node(d: &BusDevice, id: &str, hello: &Json) -> bool {
 }
 
 /// The `bus` message for a node's devices, with its hash.
+/// An entity of a device was renamed: the node's message names it by its new id. Returns
+/// whether any device had it.
+pub(crate) fn renamed(buses: &mut [BusDevice], old: &str, new: &str) -> bool {
+    let mut changed = false;
+    for d in buses {
+        for id in d.entity_ids.values_mut() {
+            if id == old {
+                *id = new.to_string();
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
 pub(crate) fn bus_message(devices: &[&BusDevice]) -> Json {
     let first = devices.first().map(|d| &d.cfg);
     let mut msg = json!({

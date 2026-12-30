@@ -424,6 +424,30 @@ impl EntityRegistry {
         Some((entry, changes))
     }
 
+    /// Give an entry a new entity id (same domain, not in use; the caller checks). The
+    /// integration's unique id now leads to the new id.
+    pub fn rename(&self, old: &str, new: &EntityId) -> Option<EntityEntry> {
+        let mut inner = self.inner.write();
+        if inner.entries.contains_key(new.as_str()) {
+            return None;
+        }
+        let mut e = inner.entries.remove(old)?;
+        e.entity_id = new.clone();
+        e.modified_at = Timestamp::now();
+        inner.by_unique.insert(
+            (
+                e.domain().to_string(),
+                e.platform.clone(),
+                e.unique_id.clone(),
+            ),
+            new.clone(),
+        );
+        inner.entries.insert(new.clone(), e.clone());
+        drop(inner);
+        self.dirty.mark();
+        Some(e)
+    }
+
     pub fn remove(&self, entity_id: &str) -> Option<EntityEntry> {
         let mut inner = self.inner.write();
         let e = inner.entries.remove(entity_id)?;
